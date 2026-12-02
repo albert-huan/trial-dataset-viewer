@@ -1,0 +1,361 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import * as readline from 'node:readline';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { transformSync } from 'esbuild';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+
+// Dynamically import built ESM transpiler bundle
+const { transpileSasWhereToSql } = await import('../dist/sasWhereTranspiler.mjs');
+const windowSource = fs.readFileSync(path.join(rootDir, 'src', 'webview', 'gridWindow.ts'), 'utf8');
+const windowModule = transformSync(windowSource, { loader: 'ts', format: 'esm' });
+const { columnWindow } = await import(`data:text/javascript;base64,${Buffer.from(windowModule.code).toString('base64')}`);
+const formatSource = fs.readFileSync(path.join(rootDir, 'src/webview/catalog.ts'), 'utf8');
+const { catalogLabel } = await import(`data:text/javascript;base64,${Buffer.from(transformSync(formatSource, { loader: 'ts', format: 'esm' }).code).toString('base64')}`);
+const filterSource = fs.readFileSync(path.join(rootDir, 'src/webview/cellFilter.ts'), 'utf8');
+const { cellFilter } = await import(`data:text/javascript;base64,${Buffer.from(transformSync(filterSource, { loader: 'ts', format: 'esm' }).code).toString('base64')}`);
+
+test('typed temporal literals can share a list or range with SAS missing codes', () => {
+  const vars = [['ADT', 'date'], ['ADTM', 'datetime'], ['ATM', 'time']].map(([name, type]) => ({ name, type, rawType: 'numeric' }));
+  const predicates = [
+    "ADT IN (.A, '01MAY2023'd)",
+    "ADTM BETWEEN .A AND '01MAY2023:08:30:00'dt",
+    "ATM NOT BETWEEN .A AND '8:30't",
+    "ADT NOT IN (.A '01MAY2023'd)",
+  ].map(expr => transpileSasWhereToSql(expr, vars));
+  const result = execFileSync('python', ['-c', [
+    'import json, sys, duckdb',
+    'with duckdb.connect() as db:',
+    '    db.create_function("sas_missing_code", lambda row, col: "A" if row == 2 else ".", ["INTEGER", "VARCHAR"], "VARCHAR")',
+    `    source = "(VALUES (1,NULL,NULL,NULL),(2,NULL,NULL,NULL),(3,DATE '2023-05-01',TIMESTAMP '2023-05-01 08:30:00',TIME '08:30:00'),(4,DATE '2023-05-02',TIMESTAMP '2023-05-02 10:00:00',TIME '10:00:00')) AS t(__sas_row_id__, ADT, ADTM, ATM)"`,
+    '    print(json.dumps([[r[0] for r in db.execute(f"SELECT __sas_row_id__ FROM {source} WHERE {p} ORDER BY 1").fetchall()] for p in json.load(sys.stdin)]))',
+  ].join('\n')], { cwd: rootDir, input: JSON.stringify(predicates), encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(result), [[2, 3], [2, 3], [1, 4], [1, 4]]);
+  assert.throws(() => transpileSasWhereToSql('ADT IN (.A, 1)', vars), /类型不一致/);
+  assert.throws(() => transpileSasWhereToSql("ATM IN (.A, '25:00't)", vars), /无效/);
+});
+
+test('direct comparisons with SAS missing codes use SAS numeric order in DuckDB', () => {
+  const vars = [{ name: 'value', rawType: 'numeric', type: 'number' }];
+  const expressions = ['value < .', 'value le .A', 'value gt .Z', 'value >= ._',
+    'value IN (._, .A 1)', 'value NOT IN (., .Z, +5)',
+    'value BETWEEN ._ AND .A', 'value BETWEEN .Z AND 1',
+    '(value NOT BETWEEN ._ AND .Y) AND value IN (.Z, 5)', 'value BETWEEN -1 AND .Z',
+    '.A = value', '.A ge value', '.Z LT value', '(.A ne value) and (. = value)',
+    'not (.A = value)', '^(value = .A)',
+    'value < 1', 'value <= +1', '1 gt value', 'value ne 1',
+    'value > -1', 'NOT (value = 1)', 'NOT (value < 1)', 'value = 5e0'];
+  const predicates = expressions.map(expression => transpileSasWhereToSql(expression, vars));
+  const result = execFileSync('python', ['-c', [
+    'import json, sys',
+    'from python.sas_worker import DatasetSession',
+    's = DatasetSession("test/fixtures/missing28.sas7bdat", auto_detect_catalog=False)',
+    'try: print(json.dumps([[r["__rowNum__"] for r in s.query_rows(0, 30, where_sql=p)["rows"]] for p in json.load(sys.stdin)]))',
+    'finally: s.close()',
+  ].join('\n')], { cwd: rootDir, input: JSON.stringify(predicates), encoding: 'utf8' });
+  const all = Array.from({ length: 30 }, (_, i) => i + 1);
+  assert.deepEqual(JSON.parse(result), [[2], [1, 2, 3], [29, 30], all,
+    [2, 3, 29], all.filter(i => ![1, 28, 30].includes(i)),
+    [1, 2, 3], [28, 29], [28, 30], [], [3], [1, 2, 3], [29, 30], [1],
+    all.filter(i => i !== 3), all.filter(i => i !== 3),
+    all.slice(0, 28), all.slice(0, 29), all.slice(0, 28), all.filter(i => i !== 29),
+    [29, 30], all.filter(i => i !== 29), [29, 30], [30]]);
+  for (const expression of ['value + value = .A', 'value = .A + 1', '(value + 1) = .', 'value / 0 = .', 'value + 1 = 2', 'value < id']) {
+    const allVars = [...vars, { name: 'id', rawType: 'numeric', type: 'number' }];
+    const sql = transpileSasWhereToSql(expression, allVars);
+    const found = execFileSync('python', ['-c', [
+      'import json, sys',
+      'from python.sas_worker import DatasetSession',
+      's = DatasetSession("test/fixtures/missing28.sas7bdat", auto_detect_catalog=False)',
+      'try: print(json.dumps([r["__rowNum__"] for r in s.query_rows(0, 30, where_sql=sys.stdin.read())["rows"]]))',
+      'finally: s.close()',
+    ].join('\n')], { cwd: rootDir, input: sql, encoding: 'utf8' });
+    const expected = { 'value + value = .A': [], 'value = .A + 1': [1], '(value + 1) = .': all.slice(0, 28),
+      'value / 0 = .': all, 'value + 1 = 2': [29], 'value < id': all };
+    assert.deepEqual(JSON.parse(found), expected[expression], expression);
+  }
+  assert.throws(() => transpileSasWhereToSql('value IN (.A)', [{ name: 'value', rawType: 'character' }]), /数值变量/);
+});
+
+test('supported SAS numeric functions normalize missing and invalid computed results', () => {
+  const vars = [{ name: 'value', rawType: 'numeric', type: 'number' }];
+  const cases = [
+    ['ABS(-value) = 5', [30]],
+    ['SQRT(value - 2) = .', Array.from({ length: 29 }, (_, i) => i + 1)],
+    ['LOG(value) = 0', [29]],
+    ['LOG10(value - 5) = .', Array.from({ length: 30 }, (_, i) => i + 1)],
+    ['EXP(1000) = . AND value = 1', [29]],
+    ['NOT (SQRT(ABS(value)) > 1)', Array.from({ length: 29 }, (_, i) => i + 1)],
+    ['value BETWEEN .A AND 1 + 1', Array.from({ length: 27 }, (_, i) => i + 3)],
+    ['value NOT BETWEEN 1 AND 5', Array.from({ length: 28 }, (_, i) => i + 1)],
+    ['(value + 1) IN (., 2)', Array.from({ length: 29 }, (_, i) => i + 1)],
+    ['value NOT IN (1 5)', Array.from({ length: 28 }, (_, i) => i + 1)],
+    ['value IN (0 + 1, 2 + 3, SQRT(25), .A + 1)', [1, 29, 30]],
+    ['value NOT IN (1 + 0, ABS(-5))', Array.from({ length: 28 }, (_, i) => i + 1)],
+    ['value IN (ABS(-value), 5)', [1, 29, 30]],
+    ['SQRT(value) BETWEEN . AND 1 AND value IN (.A, 1)', [3, 29]],
+  ];
+  const result = execFileSync('python', ['-c', [
+    'import json, sys',
+    'from python.sas_worker import DatasetSession',
+    's = DatasetSession("test/fixtures/missing28.sas7bdat", auto_detect_catalog=False)',
+    'try: print(json.dumps([[r["__rowNum__"] for r in s.query_rows(0, 30, where_sql=p)["rows"]] for p in json.load(sys.stdin)]))',
+    'finally: s.close()',
+  ].join('\n')], { cwd: rootDir, input: JSON.stringify(cases.map(([expr]) => transpileSasWhereToSql(expr, vars))), encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(result), cases.map(([, expected]) => expected));
+});
+
+test('SAS rounding functions preserve fuzzed and zero-fuzz variants', () => {
+  const vars = [{ name: 'VALUE', rawType: 'numeric', type: 'number' }];
+  const expressions = [
+    'CEIL(VALUE) = -2', 'CEIL(VALUE) = 2', 'CEILZ(VALUE) = 3',
+    'FLOOR(VALUE) = -3', 'FLOOR(VALUE) = 3', 'FLOORZ(VALUE) = 2',
+    'INT(VALUE) = -2', 'INT(VALUE) = -3', 'INTZ(VALUE) = -2',
+    'SIGN(VALUE) = -1', 'CEIL(VALUE) = .',
+  ];
+  const predicates = expressions.map(expr => transpileSasWhereToSql(expr, vars));
+  const result = execFileSync('python', ['-c', [
+    'import json, sys, duckdb',
+    'with duckdb.connect() as db:',
+    '    source = "(VALUES (1, -2.1), (2, -2.0000000000005), (3, 2.0000000000005), (4, 2.9999999999995), (5, -2.9999999999995), (6, NULL::DOUBLE), (7, 2.000000000001)) AS t(id, VALUE)"',
+    '    print(json.dumps([[r[0] for r in db.execute(f"SELECT id FROM {source} WHERE {p} ORDER BY id").fetchall()] for p in json.load(sys.stdin)]))',
+  ].join('\n')], { cwd: rootDir, input: JSON.stringify(predicates), encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(result), [
+    [1, 2], [3], [3, 4, 7], [1, 5], [4], [3, 4, 7], [1, 2], [5], [1, 2, 5], [1, 2, 5], [6],
+  ]);
+});
+
+test('SAS exponentiation uses right association and ordinary missing for invalid results', () => {
+  const vars = [{ name: 'VALUE', rawType: 'numeric', type: 'number' }];
+  const predicates = [
+    '2 ** 3 ** 2 = 512', '2 + 3 ** 2 * 4 = 38',
+    '-2 ** 2 = -4', '(-2) ** 2 = 4', '2 ** -2 = .25', '2 ** .5e1 = 32',
+    'VALUE ** 2 IN (. 4)', 'VALUE ** 2 = .A',
+    'VALUE ** 2 BETWEEN 1 ** 2 AND 2 ** 2',
+    'VALUE ** .5 = .', '0 ** -1 = .', '1e308 ** 2 = .',
+    'NOT (VALUE ** 2 = .)', 'VALUE ** 0 = .',
+  ].map(expr => transpileSasWhereToSql(expr, vars));
+  const result = execFileSync('python', ['-c', [
+    'import json, sys, duckdb',
+    'with duckdb.connect() as db:',
+    '    source = "(VALUES (1, NULL::DOUBLE), (2, -2.0), (3, 1.0), (4, 3.0)) AS t(id, VALUE)"',
+    '    print(json.dumps([[r[0] for r in db.execute(f"SELECT id FROM {source} WHERE {p} ORDER BY id").fetchall()] for p in json.load(sys.stdin)]))',
+  ].join('\n')], { cwd: rootDir, input: JSON.stringify(predicates), encoding: 'utf8' });
+  const all = [1, 2, 3, 4];
+  assert.deepEqual(JSON.parse(result), [all, all, all, all, all, all, [1, 2], [], [2, 3], [1, 2], all, all, [2, 3, 4], [1]]);
+  assert.doesNotThrow(() => transpileSasWhereToSql('VALUE IN (2 ** 2)', vars));
+  assert.throws(() => transpileSasWhereToSql('VALUE ** = 4', vars), /幂运算仅支持/);
+});
+
+test('SAS character function aliases translate only in call position', () => {
+  const vars = ['TEXT', 'UPCASE'].map(name => ({ name, rawType: 'character', type: 'string' }));
+  const predicates = [
+    "upcase(strip(TEXT)) = 'ABC' and UPCASE = 'kept'",
+    "TRIMN(lowcase(TEXT)) = ' abc'",
+    "INDEX(TEXT, 'bC') = 3",
+    "INDEX(TEXT, 'missing') = 0",
+  ].map(expr => transpileSasWhereToSql(expr, vars));
+  const result = execFileSync('python', ['-c', [
+    'import json, sys, duckdb',
+    'with duckdb.connect() as db:',
+    `    source = "(VALUES (1, ' AbC ', 'kept'), (2, 'abc', 'other')) AS t(id, TEXT, UPCASE)"`,
+    '    print(json.dumps([[r[0] for r in db.execute(f"SELECT id FROM {source} WHERE {p} ORDER BY id").fetchall()] for p in json.load(sys.stdin)]))',
+  ].join('\n')], { cwd: rootDir, input: JSON.stringify(predicates), encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(result), [[1], [1], [1], [1, 2]]);
+});
+
+test('cell filters preserve exact SAS missing codes and quote text literals', () => {
+  const numeric = [{name: 'VALUE', rawType: 'numeric'}];
+  for (const suffix of ['', ...'_ABCDEFGHIJKLMNOPQRSTUVWXYZ']) {
+    const code = `.${suffix}`;
+    assert.equal(transpileSasWhereToSql(cellFilter('VALUE', null, code), numeric),
+      `("VALUE" IS NULL AND sas_missing_code(__sas_row_id__, 'VALUE') = '${suffix || '.'}')`);
+  }
+  assert.equal(cellFilter('VALUE', null, '._', true), '"VALUE" ^= ._');
+  assert.equal(cellFilter('TEXT', "O'Brien"), '"TEXT" = \'O\'\'Brien\'');
+});
+
+test('Catalog companion labels agree with the SAS 9.4 PUT results for every fixture row', () => {
+  const [catalog, column, rows] = JSON.parse(execFileSync('python', ['-c',
+    'import json; from python.sas_worker import DatasetSession; s=DatasetSession("test/fixtures/missing28.sas7bdat", auto_detect_catalog=False); print(json.dumps([s.load_catalog("test/fixtures/missing28_formats.sas7bcat"), s.metadata["variables"][0], s.query_rows(0, 30)["rawRows"]])); s.close()'],
+  { cwd: rootDir, encoding: 'utf8' }));
+  const expected = fs.readFileSync(path.join(rootDir, 'test/fixtures/missing28_expected.txt'), 'utf8')
+    .replace(/^\uFEFF/, '').trimEnd().split(/\r?\n/).map(label => label.trimEnd());
+  assert.deepEqual(rows.map(row => catalogLabel(catalog, column, row.value)), expected);
+});
+
+test('Catalog preserves exact format names and evaluates CNTLOUT ranges on raw values', () => {
+  const v = { sasFormat: 'GRADE2.', rawType: 'numeric' };
+  const rule = (start, end, label, extra = {}) => ({start, end, label, flags: '', excludeStart: false, excludeEnd: false, ...extra});
+  const catalog = { GRADE: {'1': 'different format'}, GRADE2: [
+    rule('.A', '.A', 'Tagged'), rule('0', '10', 'Low', {excludeEnd: true}),
+    rule('10', '', 'High', {flags: 'H'}), rule('', '', 'Other', {flags: 'O'}),
+  ] };
+  assert.equal(catalogLabel(catalog, v, 1), 'Low');
+  assert.equal(catalogLabel(catalog, v, 10), 'High');
+  assert.equal(catalogLabel(catalog, v, '.A'), 'Tagged');
+  assert.equal(catalogLabel(catalog, v, null), 'Other');
+  assert.equal(catalogLabel({ ...catalog, GRADE2: null }, v, 1), undefined);
+  assert.equal(catalogLabel({'$SEX': {'1': 'Male'}}, {sasFormat: '$SEX8.', rawType: 'character'}, '1'), 'Male');
+});
+
+test('wide grid renders only a horizontal window and preserves its total width', () => {
+  const widths = Array.from({ length: 500 }, (_, i) => i % 2 ? 120 : 80);
+  const w = columnWindow(widths, 20_000, 800);
+  assert.ok(w.first > 100 && w.end - w.first < 20);
+  assert.equal(w.before + w.after + widths.slice(w.first, w.end).reduce((a, b) => a + b, 0), 50_000);
+  assert.equal(columnWindow(widths, 49_200, 800).end, 500);
+  assert.equal(columnWindow([], 0, 800).total, 0);
+});
+
+const sampleVars = [
+  { index: 0, name: 'STUDYID', label: 'Study ID', type: 'string', rawType: 'character', sasFormat: '$10.', storageWidth: 10 },
+  { index: 1, name: 'USUBJID', label: 'Subject ID', type: 'string', rawType: 'character', sasFormat: '$20.', storageWidth: 20 },
+  { index: 2, name: 'PARAMCD', label: 'Param Code', type: 'string', rawType: 'character', sasFormat: '$8.', storageWidth: 8 },
+  { index: 3, name: 'ADT', label: 'Analysis Date', type: 'date', rawType: 'numeric', sasFormat: 'DATE9.', storageWidth: 8 },
+  { index: 4, name: 'AVAL', label: 'Analysis Value', type: 'number', rawType: 'numeric', sasFormat: '8.2', storageWidth: 8 },
+];
+
+test('SAS Viya WHERE Transpiler — converts double-quoted strings, mnemonics, space-separated IN, missing(), and SAS dates', () => {
+  // 1. Double-quoted string literal vs column identifier + mnemonic gt/eq
+  const sql1 = transpileSasWhereToSql('paramcd = "ALT" and aval gt 40', sampleVars);
+  assert.equal(sql1, `"PARAMCD" = 'ALT' AND ("AVAL" IS NOT NULL AND "AVAL" > 40)`);
+
+  // 2. SAS space-separated IN list + ^= . numeric missing
+  const sql2 = transpileSasWhereToSql('PARAMCD in ("ALT" "AST" "BILI") and AVAL ^= .', sampleVars);
+  assert.equal(sql2, `"PARAMCD" IN ('ALT', 'AST', 'BILI') AND NOT ("AVAL" IS NULL AND sas_missing_code(__sas_row_id__, 'AVAL') = '.')`);
+
+  // 3. SAS ^missing(char_col) vs missing(num_col)
+  const sql3 = transpileSasWhereToSql('^missing(USUBJID) and missing(AVAL)', sampleVars);
+  assert.equal(sql3, `("USUBJID" IS NOT NULL AND "USUBJID" <> '') AND ("AVAL" IS NULL)`);
+
+  // 4. SAS date literal "01MAY2023"d and contains operator
+  const sql4 = transpileSasWhereToSql('ADT >= "01MAY2023"d and USUBJID contains "701"', sampleVars);
+  assert.equal(
+    sql4,
+    `"ADT" >= DATE '2023-05-01' AND CONTAINS(COALESCE(CAST("USUBJID" AS VARCHAR), ''), '701')`
+  );
+});
+
+for (const fixture of ['adlb.xpt', 'adlb_v8.v8xpt']) {
+test(`Python worker: ${fixture}, filtering, projection, sorting and transactional reload`, { timeout: 20_000 }, async () => {
+  const temp = fs.mkdtempSync(path.join(tmpdir(), 'sas-viewer-test-'));
+  const fixturePath = path.join(rootDir, 'test', 'fixtures', fixture);
+  const xptPath = path.join(temp, fixture);
+  fs.copyFileSync(fixturePath, xptPath);
+  assert.ok(fs.existsSync(xptPath), 'adlb.xpt fixture must exist');
+
+  const workerPath = path.join(rootDir, 'python', 'sas_worker.py');
+  const child = spawn('python', ['-u', workerPath], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+  });
+
+  const rl = readline.createInterface({ input: child.stdout });
+  const pending = new Map();
+  let nextId = 1;
+
+  rl.on('line', (line) => {
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    const req = pending.get(msg.id);
+    if (req) {
+      pending.delete(msg.id);
+      if (msg.error) req.reject(new Error(msg.error.message));
+      else req.resolve(msg.result);
+    }
+  });
+
+  const rpc = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++;
+      pending.set(id, { resolve, reject });
+      child.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+    });
+
+  try {
+    // 1. Open dataset
+    const meta = await rpc('open', { sessionId: 's1', filePath: xptPath });
+    assert.equal(meta.datasetName, 'ADLB');
+    assert.equal(meta.rowCount, 1000);
+    assert.equal(meta.columnCount, 18);
+    const avalMeta = meta.variables.find((v) => v.name === 'AVAL');
+    assert.equal(avalMeta.label, 'Analysis Value');
+    assert.equal(avalMeta.type, 'number');
+    const adtMeta = meta.variables.find((v) => v.name === 'ADT');
+    assert.equal(adtMeta.type, 'date');
+
+    // 2. Verify Windows ZERO-LOCK: rewrite file copy or open with exclusive r+ while session s1 is active!
+    const fd = fs.openSync(xptPath, 'r+');
+    fs.closeSync(fd);
+
+    // 3. Query with transpiled SAS Viya WHERE + Multi-column Sort + Column Checklist Projection
+    const whereSql = transpileSasWhereToSql(
+      'PARAMCD in ("ALT" "AST") and AVAL gt 45 and ADT >= "01MAY2023"d',
+      meta.variables
+    );
+    const queryRes = await rpc('query_rows', {
+      sessionId: 's1',
+      offset: 0,
+      limit: 20,
+      columns: ['USUBJID', 'PARAMCD', 'ADT', 'AVAL'],
+      whereSql,
+      orderBy: [
+        { column: 'PARAMCD', direction: 'ASC' },
+        { column: 'AVAL', direction: 'DESC' },
+      ],
+    });
+
+    assert.ok(queryRes.totalFilteredRows > 0 && queryRes.totalFilteredRows < 1000);
+    assert.ok(queryRes.rows.length > 0);
+    assert.deepEqual(Object.keys(queryRes.rows[0]), ['__rowNum__', 'USUBJID', 'PARAMCD', 'ADT', 'AVAL']);
+    // Verify multi-sort order: PARAMCD = 'ALT' first and AVAL descending
+    assert.equal(queryRes.rows[0].PARAMCD, 'ALT');
+    if (queryRes.rows.length > 1 && queryRes.rows[1].PARAMCD === 'ALT') {
+      assert.ok(queryRes.rows[0].AVAL >= queryRes.rows[1].AVAL);
+    }
+
+    // 4. Distinct values for funnel filter popover
+    const distinctRes = await rpc('distinct_values', {
+      sessionId: 's1',
+      columnName: 'PARAMCD',
+    });
+    assert.equal(distinctRes.totalDistinct, 5);
+
+    // 5. Column profile (numeric stats & histogram)
+    const profileRes = await rpc('profile_column', {
+      sessionId: 's1',
+      columnName: 'AVAL',
+    });
+    assert.equal(profileRes.totalCount, 1000);
+    assert.ok(profileRes.numericStats.n > 900);
+    assert.equal(profileRes.numericStats.histogram.length, 10);
+    assert.equal(profileRes.numericStats.histogram.reduce((sum, bin) => sum + bin.count, 0), profileRes.numericStats.n);
+    const scoped = await rpc('profile_column', {
+      sessionId: 's1', columnName: 'AVAL',
+      whereSql: transpileSasWhereToSql("PARAMCD = 'ALT'", meta.variables),
+    });
+    assert.equal(scoped.totalCount, 200);
+    assert.equal(scoped.numericStats.histogram.reduce((sum, bin) => sum + bin.count, 0), scoped.numericStats.n);
+
+    fs.writeFileSync(xptPath, 'incomplete replacement');
+    await assert.rejects(rpc('reload', { sessionId: 's1' }));
+    const afterFailedReload = await rpc('query_rows', { sessionId: 's1', columns: ['USUBJID'], limit: 1 });
+    assert.equal(afterFailedReload.totalFilteredRows, 1000);
+    fs.copyFileSync(fixturePath, xptPath);
+    const reloaded = await rpc('reload', { sessionId: 's1' });
+    assert.equal(reloaded.rowCount, 1000);
+    await rpc('close', { sessionId: 's1' });
+  } finally {
+    rl.close();
+    child.kill();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+}

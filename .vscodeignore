@@ -1,0 +1,18 @@
+# Allowlist the files needed to install and run the extension.
+**/*
+!package.json
+!README.extension.md
+!LICENSE
+!icon.png
+!dist/extension.js
+!dist/webview.js
+!dist/webview.css
+!dist/readstatWorker.cjs
+!dist/readstat/readstat.cjs
+!dist/readstat/readstat.wasm
+!dist/readstat/scan-missing.cjs
+!dist/readstat/READSTAT-LICENSE.txt
+!python/sas_worker.py
+!python/dataset_json.py
+!python/rds_dataset.py
+!python/rds_worker.R

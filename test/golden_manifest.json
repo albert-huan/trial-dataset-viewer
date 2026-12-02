@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Phase 4 bounded golden regression matrix",
+  "categories": [
+    {
+      "id": "standard-cdisc-xpt",
+      "fixtures": ["test/fixtures/adlb.xpt", "test/fixtures/adlb_v8.v8xpt"],
+      "checks": ["engine.test.mjs"]
+    },
+    {
+      "id": "compressed-sas7bdat",
+      "fixtures": [
+        "test/fixtures/upstream/sample.sas7bdat",
+        "test/fixtures/upstream/sample_bincompressed.sas7bdat"
+      ],
+      "checks": ["test_sas_worker.py"]
+    },
+    {
+      "id": "sas-missing-codes",
+      "fixtures": ["test/fixtures/missing28.sas7bdat"],
+      "checks": ["test_sas_worker.py", "engine.test.mjs"]
+    },
+    {
+      "id": "format-catalog",
+      "fixtures": [
+        "test/fixtures/formats.sas7bcat",
+        "test/fixtures/missing28_formats.sas7bcat",
+        "test/fixtures/missing28_formats.csv"
+      ],
+      "checks": ["test_sas_worker.py", "engine.test.mjs"]
+    },
+    {
+      "id": "filter-sort-profile-export",
+      "fixtures": ["test/fixtures/adlb.xpt"],
+      "checks": ["test_sas_worker.py", "engine.test.mjs"]
+    },
+    {
+      "id": "cdisc-dataset-json-v1.1",
+      "fixtures": ["test/test_dataset_json.py"],
+      "checks": ["test_dataset_json.py"]
+    },
+    {
+      "id": "rds-data-frame-preview",
+      "fixtures": [
+        "test/test_rds_dataset.py",
+        "test/test_rds_integration.py",
+        "scripts/convert_test_data_to_rds.R",
+        "test/fixtures/rds/dm-from-sas7bdat.rds",
+        "test/fixtures/rds/dm-from-xpt.rds",
+        "test/fixtures/rds/dm-from-dataset-json.rds",
+        "test/sasdata/sdtm/dm.sas7bdat",
+        "test/xpt/sdtm/dm.xpt",
+        "test/datasetjson/sdtm/dm.json"
+      ],
+      "checks": ["test_rds_dataset.py", "test_rds_integration.py"]
+    },
+    {
+      "id": "zero-lock-reload",
+      "fixtures": ["test/fixtures/adlb.xpt"],
+      "checks": ["engine.test.mjs"]
+    },
+    {
+      "id": "package-boundary",
+      "fixtures": ["package.json", ".vscodeignore"],
+      "checks": ["scripts/check_package.mjs"]
+    }
+  ]
+}

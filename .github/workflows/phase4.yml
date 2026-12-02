@@ -1,0 +1,35 @@
+name: Windows build and package checks
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.10
+          actions-cache-folder: emsdk-cache
+      - name: Fetch pinned ReadStat source
+        shell: pwsh
+        run: |
+          git clone https://github.com/WizardMac/ReadStat.git .wasm-tools/ReadStat
+          git -C .wasm-tools/ReadStat checkout 104ba03a8da116eb8c094abc18bc2530b733eda9
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build:wasm -- .wasm-tools/ReadStat
+      - run: npm run build
+      # Fixture-dependent suites run locally; clinical sample files are not in Git.
+      - run: npm run package:check

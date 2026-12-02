@@ -1,0 +1,715 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--vscode-editor-background);
+  color: var(--vscode-editor-foreground);
+  font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 12px;
+  user-select: none;
+}
+
+/* 整体工作台纵向三层：顶部工具栏 + 中央三栏区 + 底部状态栏 */
+.sas-workbench {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+/* 顶部双行工具栏 */
+.sas-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  flex-shrink: 0;
+}
+
+.sas-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sas-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-button-border, rgba(128, 128, 128, 0.3));
+  background: var(--vscode-button-secondaryBackground, rgba(128, 128, 128, 0.14));
+  color: var(--vscode-button-secondaryForeground, var(--vscode-editor-foreground));
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sas-btn:hover {
+  background: var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.25));
+}
+
+.sas-btn.active,
+.sas-btn-primary {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  border-color: var(--vscode-button-background);
+}
+
+.sas-btn-primary:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+
+.sas-btn-badge {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.sas-select {
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-dropdown-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+  font-size: 11.5px;
+  outline: none;
+}
+
+/* SAS Viya WHERE 筛选框 */
+.sas-filter-bar {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 240px;
+  height: 26px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.38));
+  background: var(--vscode-input-background);
+  padding: 0 6px;
+  gap: 6px;
+}
+
+.sas-filter-bar:focus-within {
+  border-color: var(--vscode-focusBorder);
+}
+
+.sas-filter-prefix {
+  font-family: var(--vscode-editor-font-family, Consolas, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vscode-textLink-foreground);
+  flex-shrink: 0;
+}
+
+.sas-filter-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--vscode-input-foreground);
+  font-family: var(--vscode-editor-font-family, Consolas, monospace);
+  font-size: 12px;
+}
+
+.sas-quick-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 2px 0;
+}
+
+.sas-quick-filter-value {
+  width: min(240px, 28vw);
+}
+
+.sas-btn:disabled,
+.sas-select:disabled,
+.sas-input-sm:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.sas-error-banner {
+  padding: 4px 10px;
+  background: var(--vscode-inputValidation-errorBackground, rgba(220, 38, 38, 0.18));
+  border-bottom: 1px solid var(--vscode-inputValidation-errorBorder, #ef4444);
+  color: var(--vscode-errorForeground, #f87171);
+  font-size: 11.5px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+/* 中央三栏主体 */
+.sas-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+/* 左侧变量勾选侧边栏 (SAS Viya Columns Pane) */
+.sas-sidebar {
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  flex-shrink: 0;
+  min-width: 180px;
+  max-width: 440px;
+  position: relative;
+}
+
+.sas-sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 20;
+}
+
+.sas-sidebar-resizer:hover {
+  background: var(--vscode-focusBorder);
+  opacity: 0.6;
+}
+
+.sas-sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.2));
+  font-weight: 600;
+}
+
+.sas-icon-close {
+  background: transparent;
+  border: none;
+  color: var(--vscode-editor-foreground);
+  opacity: 0.75;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 3px;
+}
+
+.sas-icon-close:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.25);
+}
+
+.sas-sidebar-controls {
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-bottom: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.18));
+}
+
+.sas-input-sm {
+  width: 100%;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.sas-input-sm:focus {
+  border-color: var(--vscode-focusBorder);
+}
+
+.sas-mini-actions {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.sas-mini-btn {
+  padding: 2px 6px;
+  font-size: 10.5px;
+  border-radius: 3px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  background: transparent;
+  color: var(--vscode-editor-foreground);
+  cursor: pointer;
+}
+
+.sas-mini-btn:hover,
+.sas-mini-btn.active {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  border-color: var(--vscode-button-background);
+}
+
+.sas-var-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.sas-var-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.07);
+}
+
+.sas-var-item:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.sas-var-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.sas-var-name-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  font-family: var(--vscode-editor-font-family, Consolas, monospace);
+  font-size: 11.5px;
+}
+
+.sas-var-label-row {
+  font-size: 10.5px;
+  opacity: 0.72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sas-type-pill {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(128, 128, 128, 0.2);
+  font-family: var(--vscode-editor-font-family, Consolas, monospace);
+}
+
+.sas-type-pill.string {
+  color: #38bdf8;
+}
+.sas-type-pill.number {
+  color: #4ade80;
+}
+.sas-type-pill.date,
+.sas-type-pill.datetime,
+.sas-type-pill.time {
+  color: #fbbf24;
+}
+
+.sas-pin-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.3;
+  font-size: 11px;
+  padding: 0 2px;
+}
+
+.sas-pin-btn:hover,
+.sas-pin-btn.pinned {
+  opacity: 1;
+}
+
+/* 中央虚拟滚动网格区域 */
+.sas-grid-container {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: auto;
+  position: relative;
+  background: var(--vscode-editor-background);
+}
+
+.sas-grid-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  width: max-content;
+}
+
+.sas-canvas-space { position: relative; padding: 0; border: 0; }
+
+/* 三行临床表头 Sticky Top */
+.sas-grid-thead {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background));
+}
+
+.sas-th {
+  position: relative;
+  padding: 5px 7px;
+  text-align: left;
+  vertical-align: top;
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background));
+  border-right: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  border-bottom: 2px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+}
+
+.sas-th.selected-col {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.sas-th.sticky-left,
+.sas-td.sticky-left {
+  position: sticky;
+  z-index: 6;
+  background: var(--vscode-editor-background);
+}
+
+.sas-th.sticky-left {
+  z-index: 15;
+  background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background));
+}
+
+.sas-sticky-shadow {
+  box-shadow: 2px 0 5px rgba(0, 0, 0, 0.18);
+}
+
+.sas-th-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.sas-th-title {
+  font-family: var(--vscode-editor-font-family, Consolas, monospace);
+  font-weight: 700;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sas-th-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.sas-sort-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--vscode-textLink-foreground);
+  padding: 0 2px;
+}
+
+.sas-funnel-btn {
+  border: none;
+  background: transparent;
+  color: var(--vscode-editor-foreground);
+  opacity: 0.55;
+  cursor: pointer;
+  padding: 1px 3px;
+  border-radius: 2px;
+  font-size: 11px;
+}
+
+.sas-funnel-btn:hover,
+.sas-funnel-btn.active {
+  opacity: 1;
+  color: var(--vscode-textLink-foreground);
+  background: rgba(128, 128, 128, 0.2);
+}
+
+.sas-th-label {
+  font-size: 11px;
+  opacity: 0.8;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sas-th-fmt {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 10px;
+  font-family: var(--vscode-editor-font-family, Consolas, monospace);
+  opacity: 0.65;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(128, 128, 128, 0.15);
+}
+
+.sas-col-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+}
+
+.sas-col-resizer:hover {
+  background: var(--vscode-focusBorder);
+}
+
+/* 单元格与选区 */
+.sas-td {
+  height: 26px;
+  padding: 0 7px;
+  border-right: 1px solid rgba(128, 128, 128, 0.14);
+  border-bottom: 1px solid rgba(128, 128, 128, 0.12);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--vscode-editor-font-family, Consolas, monospace);
+  font-size: 12px;
+}
+
+.sas-td.num-cell {
+  text-align: right;
+}
+
+.sas-td.rownum-cell {
+  text-align: right;
+  opacity: 0.65;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  cursor: pointer;
+}
+
+.sas-td.rownum-cell:hover {
+  opacity: 1;
+  color: var(--vscode-textLink-foreground);
+}
+
+.sas-td.cell-selected {
+  background: rgba(56, 189, 248, 0.22) !important;
+}
+
+.sas-missing-dot {
+  opacity: 0.42;
+  font-style: italic;
+}
+
+.sas-special-missing {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  font-weight: 700;
+  font-size: 11px;
+}
+
+/* 右侧检视抽屉 */
+.sas-right-drawer {
+  width: 310px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border-left: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  overflow: hidden;
+}
+
+.sas-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 10px;
+  user-select: text;
+}
+
+.sas-kv-grid {
+  display: grid;
+  grid-template-columns: 82px 1fr;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  margin-bottom: 10px;
+}
+
+.sas-kv-key {
+  opacity: 0.7;
+}
+
+.sas-freq-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.sas-freq-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.sas-freq-bar-wrap {
+  width: 68px;
+  height: 8px;
+  background: rgba(128, 128, 128, 0.18);
+  border-radius: 2px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.sas-freq-bar {
+  height: 100%;
+  background: var(--vscode-button-background);
+}
+
+/* 漏斗弹窗、右键菜单与 SAS Viya 条件构建器 Modal */
+.sas-popover {
+  position: fixed;
+  z-index: 100;
+  width: 270px;
+  max-height: 380px;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background));
+  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.4));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  border-radius: 4px;
+  padding: 8px;
+  gap: 6px;
+}
+
+.sas-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(0, 0, 0, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sas-modal {
+  width: min(760px, 94vw);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.45));
+  border-radius: 6px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.sas-modal-header,
+.sas-modal-footer {
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.sas-modal-footer {
+  border-bottom: none;
+  border-top: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.sas-modal-content {
+  padding: 12px 14px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.sas-rule-group {
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  border-left: 3px solid var(--vscode-button-background);
+  border-radius: 4px;
+  padding: 8px;
+  margin-bottom: 8px;
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.sas-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+/* 底部状态栏（左侧元信息 + 右侧框选即时汇总） */
+.sas-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 25px;
+  padding: 0 10px;
+  background: var(--vscode-statusBarItem-prominentBackground, var(--vscode-sideBar-background));
+  border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
+  font-size: 11px;
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.sas-status-left,
+.sas-status-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.sas-agg-chip {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.16);
+  cursor: pointer;
+  font-family: var(--vscode-editor-font-family, Consolas, monospace);
+}
+
+.sas-agg-chip:hover {
+  background: rgba(56, 189, 248, 0.3);
+}
+
+.sas-toast {
+  position: fixed;
+  bottom: 34px;
+  right: 16px;
+  z-index: 250;
+  padding: 6px 12px;
+  border-radius: 4px;
+  background: var(--vscode-notifications-background, #1e293b);
+  color: var(--vscode-notifications-foreground, #f8fafc);
+  border: 1px solid var(--vscode-focusBorder);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+}

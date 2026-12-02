@@ -1,0 +1,218 @@
+{
+  "name": "trial-dataset-viewer",
+  "displayName": "Trial Dataset Viewer",
+  "author": {
+    "name": "Albert.Huan"
+  },
+  "description": "Read-only clinical dataset viewer for SAS, XPORT, CDISC Dataset-JSON v1.1, and RDS data frames.",
+  "version": "0.1.10",
+  "publisher": "albert-huan",
+  "icon": "icon.png",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "categories": [
+    "Data Science",
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "sas",
+    "sas7bdat",
+    "xpt",
+    "rds",
+    "r",
+    "cdisc",
+    "dataset-json",
+    "dataset-ndjson",
+    "sdtm",
+    "adam",
+    "duckdb",
+    "pyreadstat"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onCustomEditor:sasdatasetsViewer.editor",
+    "onCustomEditor:trialDatasetWorkbench.datasetJsonEditor",
+    "onCustomEditor:trialDatasetWorkbench.rdsEditor"
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "sasdatasetsViewer.editor",
+        "displayName": "Trial Dataset Viewer",
+        "selector": [
+          {
+            "filenamePattern": "*.{sas7bdat,SAS7BDAT,xpt,XPT,v8xpt,V8XPT}"
+          }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "trialDatasetWorkbench.datasetJsonEditor",
+        "displayName": "Trial Dataset Viewer (Dataset-JSON)",
+        "selector": [
+          {
+            "filenamePattern": "*.{json,JSON,ndjson,NDJSON}"
+          }
+        ],
+        "priority": "option"
+      },
+      {
+        "viewType": "trialDatasetWorkbench.rdsEditor",
+        "displayName": "Trial Dataset Viewer (RDS)",
+        "selector": [
+          {
+            "filenamePattern": "*.{rds,RDS}"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      {
+        "command": "trialDatasetWorkbench.openDatasetJson",
+        "title": "Trial Dataset Viewer: Open Dataset-JSON / NDJSON..."
+      },
+      {
+        "command": "trialDatasetWorkbench.openRds",
+        "title": "Trial Dataset Viewer: Open RDS Data Frame..."
+      },
+      {
+        "command": "sasdatasetsViewer.reloadDataset",
+        "title": "Trial Dataset Viewer: Reload Current Dataset"
+      },
+      {
+        "command": "sasdatasetsViewer.exportCsv",
+        "title": "Trial Dataset Viewer: Export Filtered Dataset to CSV..."
+      },
+      {
+        "command": "sasdatasetsViewer.exportParquet",
+        "title": "Trial Dataset Viewer: Export Filtered Dataset to Parquet..."
+      },
+      {
+        "command": "sasdatasetsViewer.attachCatalog",
+        "title": "Trial Dataset Viewer: Attach SAS Format Catalog (.sas7bcat)..."
+      },
+      {
+        "command": "sasdatasetsViewer.copyLoadSnippet",
+        "title": "Trial Dataset Viewer: Copy R (haven) / Python (pyreadstat) Load Snippet"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "trialDatasetWorkbench.openDatasetJson",
+          "when": "resourceExtname =~ /\\.(json|ndjson)$/i",
+          "group": "navigation"
+        },
+        {
+          "command": "trialDatasetWorkbench.openRds",
+          "when": "resourceExtname =~ /\\.rds$/i",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Trial Dataset Viewer",
+      "properties": {
+        "sasdatasetsViewer.engine": {
+          "type": "string",
+          "enum": [
+            "python",
+            "wasm"
+          ],
+          "default": "python",
+          "scope": "machine-overridable",
+          "description": "Dataset engine. WASM browses in original order without Python; reopen the editor after changing this setting."
+        },
+        "sasdatasetsViewer.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to Python interpreter with pyreadstat and duckdb installed. Leave empty to auto-detect from VS Code Python extension or PATH."
+        },
+        "sasdatasetsViewer.rscriptPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Optional path to Rscript for opening .rds data frames. Leave empty to use Rscript from PATH."
+        },
+        "sasdatasetsViewer.headerDisplayMode": {
+          "type": "string",
+          "enum": [
+            "name-label-format",
+            "name-label",
+            "name-only",
+            "label-only"
+          ],
+          "default": "name-label-format",
+          "description": "Default clinical column header display mode."
+        },
+        "sasdatasetsViewer.defaultColumnsSidebarMode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "expanded",
+            "collapsed"
+          ],
+          "default": "auto",
+          "description": "Initial visibility of the left Columns checklist sidebar ('auto' collapses automatically when editor width < 900px)."
+        },
+        "sasdatasetsViewer.autoPinKeyColumns": {
+          "type": "array",
+          "default": [
+            "STUDYID",
+            "USUBJID"
+          ],
+          "description": "Automatically pin matching CDISC key columns to the left on open."
+        },
+        "sasdatasetsViewer.autoDetectFormatCatalog": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically detect and attach formats.sas7bcat in the same or parent directory."
+        },
+        "sasdatasetsViewer.sasSortNullsFirst": {
+          "type": "boolean",
+          "default": true,
+          "description": "Sort missing values first in ascending order to match SAS PROC SORT behavior."
+        },
+        "sasdatasetsViewer.pageSize": {
+          "type": "number",
+          "default": 500,
+          "description": "Number of rows fetched per virtual scroll block."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:wasm": "node scripts/build-readstat-wasm.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/engine.test.mjs",
+    "test:wasm": "node --test test/readstat-wasm.test.mjs",
+    "test:golden": "node scripts/run_golden.mjs",
+    "benchmark:ipc": "node scripts/benchmark_ipc.mjs",
+    "package:check": "node scripts/check_package.mjs",
+    "package:release": "node scripts/package_release.mjs",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies --readme-path README.extension.md"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.23.0",
+    "typescript": "^5.5.4"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}

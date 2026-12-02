@@ -1,0 +1,34 @@
+# Dependencies, build output and release artifacts
+node_modules/
+/.wasm-tools/
+/dist/
+/release/
+*.vsix
+*.tsbuildinfo
+
+# Local datasets and regression fixtures; keep test code and provenance docs
+/test/datasetjson/
+/test/sasdata/
+/test/sasdata_cn/
+/test/xpt/
+/test/fixtures/**/*
+!/test/fixtures/**/
+!/test/fixtures/**/README.md
+
+# Local tooling, caches and temporary files
+/.scratch-sas-mlf/
+/tmp*/
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.log
+.DS_Store
+Thumbs.db
+
+# Local credentials and environment overrides
+.env
+.env.*
+!.env.example
+.npmrc
