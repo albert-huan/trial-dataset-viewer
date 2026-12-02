@@ -20,6 +20,68 @@
 
 本地窗口使用本机 Python。Remote-SSH 场景中，扩展和 Python 依赖应安装在远程工作区所在主机；Remote-SSH 界面实测尚未完成。
 
+## 界面截图
+
+### SAS7BDAT（UTF-8）
+
+打开 ADADAS 数据集后，左侧变量栏可搜索、选择和冻结列，表头可同时显示变量名、标签和格式。工具栏提供快速筛选和 WHERE 条件输入。
+
+![SAS7BDAT 的 UTF-8 浏览界面，显示变量栏、WHERE 工具栏和数据表格](png/sas_u8.png)
+
+<details>
+<summary>SAS7BDAT（GB18030）</summary>
+
+同一数据集的 GB18030 编码版本。工具栏的编码选项显示「自动 (GB18030)」，可用来确认查看器采用的解码方式。
+
+![SAS7BDAT 浏览界面，编码选项显示自动识别 GB18030](png/sas_cn.png)
+
+</details>
+
+<details>
+<summary>SAS7BDAT（较大数据集）</summary>
+
+浏览包含 59,580 行、23 列的 SDTM 实验室检查（LB）示例。关闭左侧变量栏后，表格可同时显示更多列，便于对照检查结果、单位和参考范围。
+
+![浏览 59,580 行的 SAS7BDAT 实验室检查数据集](png/sas_large.png)
+
+</details>
+
+<details>
+<summary>SAS XPORT（XPT）</summary>
+
+在同一表格界面中打开 XPT 版 ADADAS，可查看变量标签和格式化日期。默认分析引擎还提供筛选及 CSV、Parquet 导出。
+
+![SAS XPORT 数据表格，显示变量标签、日期列和导出按钮](png/xpt.png)
+
+</details>
+
+<details>
+<summary>CDISC Dataset-JSON v1.1（JSON）</summary>
+
+以只读方式分页浏览 ADSL 示例，表头显示列名、标签与格式，底部状态栏显示记录数、列数和 Dataset-JSON 元数据入口。
+
+![CDISC Dataset-JSON v1.1 的 ADSL 只读浏览界面](png/datasetjson.png)
+
+</details>
+
+<details>
+<summary>CDISC Dataset-JSON v1.1（NDJSON）</summary>
+
+同一 ADSL 示例的逐行 JSON 版本。查看器沿用相同的只读分页界面，无需在文本编辑器里逐行查找记录。
+
+![以 NDJSON 格式打开的 ADSL 分页表格](png/ndjson.png)
+
+</details>
+
+<details>
+<summary>RDS（R 数据框）</summary>
+
+借助本机 R 读取保存为 RDS 的 SDTM DM 示例，在 VS Code 中只读分页查看记录和变量信息。
+
+![RDS 只读预览界面，展示 SDTM DM 数据和变量栏](png/rds.png)
+
+</details>
+
 ## 常用操作
 
 | 需求 | 操作 |
