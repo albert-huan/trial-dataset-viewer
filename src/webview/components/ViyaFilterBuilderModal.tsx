@@ -97,8 +97,7 @@ function serializeRuleToSas(
   }
 
   if (op === 'starts_with') {
-    const clean = rawVal.replace(/^['"]|['"]$/g, '').replace(/'/g, "''");
-    return `${col} like '${clean}%'`;
+    return `${col} =: ${formatScalar(rawVal)}`;
   }
 
   if (op === 'between') {

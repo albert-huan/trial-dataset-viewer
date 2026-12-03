@@ -51,6 +51,8 @@ export const App: React.FC = () => {
     saved.headerMode || 'name-label-format'
   );
   const [valueMode, setValueMode] = useState<ValueDisplayMode>(saved.valueMode || 'formatted');
+  const [selectedEncoding, setSelectedEncoding] = useState<string>(saved.selectedEncoding || 'auto');
+  const pendingEncodingRef = useRef<string | null>(null);
 
   // 筛选与排序状态
   const [whereInput, setWhereInput] = useState<string>(saved.whereInput || '');
@@ -136,6 +138,7 @@ export const App: React.FC = () => {
       orderBy,
       headerMode,
       valueMode,
+      selectedEncoding,
       activeTab,
       scrollTop,
     });
@@ -150,6 +153,7 @@ export const App: React.FC = () => {
     orderBy,
     headerMode,
     valueMode,
+    selectedEncoding,
     activeTab,
     scrollTop,
   ]);
@@ -244,11 +248,17 @@ export const App: React.FC = () => {
         case 'DATASET_RELOADED': {
           const newMeta = msg.payload.metadata;
           setMetadata(newMeta);
+          setTotalFilteredRows(newMeta.rowCount);
+          if (pendingEncodingRef.current !== null) {
+            setSelectedEncoding(pendingEncodingRef.current);
+            pendingEncodingRef.current = null;
+          }
           const validCols = selectedColumns.filter((c) =>
             newMeta.variables.some((v) => v.name === c)
           );
           const nextCols = validCols.length > 0 ? validCols : newMeta.variables.map((v) => v.name);
           setSelectedColumns(nextCols);
+          setPinnedColumns((prev) => prev.filter((c) => newMeta.variables.some((v) => v.name === c)));
           const nextSort = orderBy.filter((sort) => newMeta.variables.some((v) => v.name === sort.column));
           setOrderBy(nextSort);
           reloadBlocks(nextCols, appliedWhere, nextSort, pageSize);
@@ -285,6 +295,9 @@ export const App: React.FC = () => {
           break;
 
         case 'STATUS_TOAST':
+          if (msg.payload.level === 'error') {
+            pendingEncodingRef.current = null;
+          }
           showToast(msg.payload.message);
           break;
       }
@@ -301,6 +314,8 @@ export const App: React.FC = () => {
     if (!grid) return;
     grid.scrollTop = scrollTop;
     if (grid.scrollTop !== scrollTop) setScrollTop(grid.scrollTop);
+    grid.scrollLeft = scrollLeft;
+    if (grid.scrollLeft !== scrollLeft) setScrollLeft(grid.scrollLeft);
   }, [Boolean(metadata), activeTab, totalFilteredRows]);
 
   useEffect(() => {
@@ -645,7 +660,7 @@ export const App: React.FC = () => {
       return `.${specialTag}`;
     }
     if (val === null || val === undefined || (v.rawType === 'numeric' && val === '')) {
-      return metadata?.missingValueDisplay ?? '.';
+      return metadata?.missingValueDisplay ?? (v.rawType === 'numeric' ? '.' : '');
     }
     if (valueMode === 'raw' && rawVal !== undefined && rawVal !== null) {
       return String(rawVal);
@@ -894,14 +909,15 @@ export const App: React.FC = () => {
 
             <select
               className="sas-select"
-              defaultValue="auto"
+              value={selectedEncoding}
               disabled={metadata.browseOnly}
-              onChange={(e) =>
+              onChange={(e) => {
+                pendingEncodingRef.current = e.target.value;
                 vscode.postMessage({
                   type: 'CHANGE_ENCODING',
                   payload: { encoding: e.target.value },
-                })
-              }
+                });
+              }}
               title={`文件标记编码: ${metadata.encoding} — 若中文乱码可在此热切换`}
             >
               <option value="auto">🌐 编码: 自动 ({metadata.encoding})</option>
@@ -1169,6 +1185,7 @@ export const App: React.FC = () => {
             canNavigatePrevious={activeRecordRowIdx !== null && activeRecordRowIdx > 0}
             canNavigateNext={activeRecordRowIdx !== null && activeRecordRowIdx + 1 < totalFilteredRows}
             catalogFormats={metadata.catalogFormats}
+            missingValueDisplay={metadata.missingValueDisplay}
             onNavigateRow={(delta) => {
               setActiveRecordRowIdx((prev) => {
                 if (prev === null || totalFilteredRows <= 0) return null;

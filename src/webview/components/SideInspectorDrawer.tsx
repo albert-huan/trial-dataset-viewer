@@ -21,6 +21,7 @@ interface SideInspectorDrawerProps {
   canNavigatePrevious: boolean;
   canNavigateNext: boolean;
   catalogFormats?: FormatCatalogMap;
+  missingValueDisplay?: string;
   onNavigateRow: (delta: -1 | 1) => void;
 }
 
@@ -38,6 +39,7 @@ export const SideInspectorDrawer: React.FC<SideInspectorDrawerProps> = ({
   canNavigatePrevious,
   canNavigateNext,
   catalogFormats,
+  missingValueDisplay,
   onNavigateRow,
 }) => {
   const [recordFilter, setRecordFilter] = useState('');
@@ -319,9 +321,13 @@ export const SideInspectorDrawer: React.FC<SideInspectorDrawerProps> = ({
                         }}
                       >
                         {catLabel !== undefined ? (
-                          `${String(rawVal ?? val ?? '.')} → ${catLabel}`
+                          `${String(rawVal ?? val ?? (v.rawType === 'numeric' ? '.' : ''))} → ${catLabel}`
                         ) : val === null || val === undefined || val === '' ? (
-                          <span className="sas-missing-dot">{typeof rawVal === 'string' ? rawVal : '.'}</span>
+                          <span className="sas-missing-dot">
+                            {typeof rawVal === 'string' && rawVal !== ''
+                              ? rawVal
+                              : (missingValueDisplay ?? (v.rawType === 'numeric' ? '.' : '(空)'))}
+                          </span>
                         ) : (
                           String(val)
                         )}

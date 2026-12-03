@@ -5,7 +5,7 @@
     "name": "Albert.Huan"
   },
   "description": "Read-only clinical dataset viewer for SAS, XPORT, CDISC Dataset-JSON v1.1, and RDS data frames.",
-  "version": "0.1.11",
+  "version": "0.1.13",
   "publisher": "albert-huan",
   "icon": "icon.png",
   "license": "Apache-2.0",

@@ -68,7 +68,7 @@ export const QuickFilterBar: React.FC<QuickFilterBarProps> = ({
       operator === 'contains'
         ? `${column} contains ${sasString(value.trim())}`
         : operator === 'starts_with'
-          ? `${column} like ${sasString(`${value.trim()}%`)}`
+          ? `${column} =: ${sasString(value.trim())}`
           : `${column} ${operator === 'not_equals' ? '^=' : '='} ${scalar}`;
     onApply(expr);
     setValue('');

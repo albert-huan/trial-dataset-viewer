@@ -9,7 +9,13 @@ import pandas as pd
 import duckdb
 import pyreadstat
 
-from python.sas_worker import DatasetSession, handle_rpc, sessions
+from python.sas_worker import (
+    DatasetSession,
+    handle_rpc,
+    infer_semantic_type,
+    sas_temporal_value,
+    sessions,
+)
 from python.session_common import connect_viewer
 
 
@@ -196,6 +202,55 @@ class SasWorkerTests(unittest.TestCase):
         finally:
             if sid in sessions:
                 rpc("close")
+
+    def test_truncated_multibyte_utf8_recovery(self):
+        # Synthetic truncated UTF-8 in both cell data and labels (always runs in CI)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "truncated_utf8.xpt"
+            marker = "12345678901234567"
+            pyreadstat.write_xport(
+                pd.DataFrame({"TRT01P": [marker, "10mg"]}),
+                str(path),
+                column_labels=[marker],
+                file_label=marker,
+            )
+            bad_utf8 = "未分配治疗".encode("utf-8") + "组".encode("utf-8")[:2]
+            self.assertEqual(len(bad_utf8), len(marker))
+            path.write_bytes(path.read_bytes().replace(marker.encode("ascii"), bad_utf8))
+            session = DatasetSession(str(path), auto_detect_catalog=False)
+            self.addCleanup(session.close)
+            self.assertEqual(session.metadata["encoding"], "UTF-8")
+            self.assertEqual(session.metadata["datasetLabel"], "未分配治疗\ufffd")
+            self.assertEqual(session.metadata["variables"][0]["label"], "未分配治疗\ufffd")
+            rows = session.query_rows(0, 2)["rows"]
+            self.assertEqual(rows[0]["TRT01P"], "未分配治疗\ufffd")
+            self.assertEqual(rows[1]["TRT01P"], "10mg")
+
+        adcm = Path(__file__).parent / "adcm.sas7bdat"
+        if adcm.is_file():
+            session = DatasetSession(str(adcm), auto_detect_catalog=False)
+            self.addCleanup(session.close)
+            self.assertEqual(session.metadata["rowCount"], 300)
+            self.assertEqual(session.metadata["encoding"], "UTF-8")
+            # Row 101 has truncated UTF-8 string in trt01p (length 17 boundary)
+            page = session.query_rows(100, 1, columns=["trt01p"])
+            self.assertEqual(page["rows"][0]["trt01p"], "未分配治疗\ufffd")
+
+    def test_semantic_type_and_temporal_overflow_protection(self):
+        # Standard SAS date/time/datetime formats
+        self.assertEqual(infer_semantic_type("numeric", "DATE9."), "date")
+        self.assertEqual(infer_semantic_type("numeric", "YYMMDDN8."), "date")
+        self.assertEqual(infer_semantic_type("numeric", "DATETIME20."), "datetime")
+        self.assertEqual(infer_semantic_type("numeric", "DTDATE9."), "datetime")
+        self.assertEqual(infer_semantic_type("numeric", "TIMEAMPM11."), "time")
+        self.assertEqual(infer_semantic_type("numeric", "E8601TM."), "time")
+        # Custom numeric formats that merely share a prefix must stay numeric
+        for custom in ("DTYPE.", "DT_GRP.", "DATECAT.", "TIMEPT.", "TIMEGRP8."):
+            self.assertEqual(infer_semantic_type("numeric", custom), "number", custom)
+        # Out-of-range SAS date/datetime numeric values must not crash session load
+        self.assertIsNone(sas_temporal_value(20250101, "date"))
+        self.assertIsNone(sas_temporal_value(1e20, "datetime"))
+        self.assertIsNone(sas_temporal_value(float("inf"), "time"))
 
 
 if __name__ == "__main__":

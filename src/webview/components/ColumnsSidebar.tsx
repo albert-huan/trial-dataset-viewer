@@ -208,7 +208,6 @@ export const ColumnsSidebar: React.FC<ColumnsSidebarProps> = ({
                 style={{ marginTop: 2, cursor: 'pointer' }}
               />
               <div className="sas-var-meta" title="双击跳转到此列" onDoubleClick={() => {
-                if (!checked) toggleOne(v.name);
                 onJumpToColumn(v.name);
               }}>
                 <div className="sas-var-name-row">

@@ -11,6 +11,7 @@ import os
 import json
 import time
 import math
+import codecs
 import datetime
 import traceback
 import csv
@@ -40,25 +41,66 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
 
 
+_DATETIME_FMT_RE = re.compile(
+    r"^(?:DATETIME|DTDATE|DTMONYY|DTWKDATX|DTYEAR|DTYYQC|E8601DT|IS8601DT|B8601DT|MDYAMPM)(?:\d|\.|$)"
+)
+_DATE_FMT_RE = re.compile(
+    r"^(?:DATE|YYMMDD[BCNDPS]?|MMDDYY[BCNDPS]?|DDMMYY[BCNDPS]?|E8601DA|IS8601DA|B8601DA|MONYY|WORDDAT[EX]|WEEKDAT[EX]|JULIAN)(?:\d|\.|$)"
+)
+_TIME_FMT_RE = re.compile(
+    r"^(?:TIME(?:AMPM)?|TOD|HHMM|MMSS|E8601TM|IS8601TM|B8601TM)(?:\d|\.|$)"
+)
+_SAS_CODEC_ALIASES = {
+    "WLATIN1": "cp1252",
+    "WLATIN2": "cp1250",
+    "WCYRILLIC": "cp1251",
+    "WGREEK": "cp1253",
+    "WTURKISH": "cp1254",
+    "WHEBREW": "cp1255",
+    "WARABIC": "cp1256",
+    "WBALTIC": "cp1257",
+    "WVIETNAMESE": "cp1258",
+    "EUC-CN": "gb18030",
+    "GBK": "gb18030",
+    "GB2312": "gb18030",
+    "SHIFT-JIS": "cp932",
+    "SHIFT_JIS": "cp932",
+    "SJIS": "cp932",
+}
+
+
+def _resolve_python_codec(encoding_name: str | None) -> str:
+    if not encoding_name:
+        return "utf-8"
+    cleaned = encoding_name.strip()
+    mapped = _SAS_CODEC_ALIASES.get(cleaned.upper(), cleaned)
+    try:
+        return codecs.lookup(mapped).name
+    except LookupError:
+        return "utf-8"
+
+
+def _redecode_latin1_str(val, codec_name: str, cache: dict | None = None):
+    if not isinstance(val, str) or not val or val.isascii():
+        return val
+    if cache is not None and val in cache:
+        return cache[val]
+    decoded = val.encode("latin1").decode(codec_name, errors="replace")
+    if cache is not None and len(cache) < 65536:
+        cache[val] = decoded
+    return decoded
+
+
 def infer_semantic_type(raw_type: str, sas_fmt: str) -> str:
-    fmt_upper = (sas_fmt or "").upper()
+    fmt_upper = (sas_fmt or "").strip().upper()
     if raw_type == "character" or fmt_upper.startswith("$"):
         return "string"
-    datetime_prefixes = ("DATETIME", "DT", "E8601DT", "IS8601DT", "B8601DT", "MDYAMPM")
-    date_prefixes = (
-        "DATE", "YYMMDD", "MMDDYY", "DDMMYY", "E8601DA", "IS8601DA",
-        "B8601DA", "MONYY", "WORDDATE", "WEEKDATE", "JULIAN"
-    )
-    time_prefixes = ("TIME", "TOD", "HHMM", "MMSS", "E8601TM", "IS8601TM")
-    for p in datetime_prefixes:
-        if fmt_upper.startswith(p):
-            return "datetime"
-    for p in date_prefixes:
-        if fmt_upper.startswith(p):
-            return "date"
-    for p in time_prefixes:
-        if fmt_upper.startswith(p):
-            return "time"
+    if _DATETIME_FMT_RE.match(fmt_upper):
+        return "datetime"
+    if _DATE_FMT_RE.match(fmt_upper):
+        return "date"
+    if _TIME_FMT_RE.match(fmt_upper):
+        return "time"
     return "number"
 
 
@@ -85,11 +127,17 @@ def serialize_value(val):
 def sas_temporal_value(value, semantic_type):
     if pd.isna(value):
         return None
-    epoch = datetime.datetime(1960, 1, 1)
-    if semantic_type == 'date':
-        return (epoch + datetime.timedelta(days=int(value))).date()
-    instant = epoch + datetime.timedelta(seconds=float(value))
-    return instant.time() if semantic_type == 'time' else instant
+    try:
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            return None
+        epoch = datetime.datetime(1960, 1, 1)
+        if semantic_type == 'date':
+            return (epoch + datetime.timedelta(days=int(numeric))).date()
+        instant = epoch + datetime.timedelta(seconds=numeric)
+        return instant.time() if semantic_type == 'time' else instant
+    except (OverflowError, ValueError):
+        return None
 
 
 class DatasetSession:
@@ -145,7 +193,70 @@ class DatasetSession:
         if self.encoding:
             raw_kwargs["encoding"] = self.encoding
 
-        df_raw, meta = read_fn(self.file_path, **raw_kwargs)
+        recovered_from_bytes = False
+        target_encoding = self.encoding
+        try:
+            df_raw, meta = read_fn(self.file_path, **raw_kwargs)
+        except UnicodeDecodeError:
+            # SAS character variables have fixed byte lengths. When multi-byte text (e.g. UTF-8 Chinese)
+            # is truncated at the column width boundary, pyreadstat fails with UnicodeDecodeError.
+            # Similarly, XPT files may contain non-UTF-8 bytes without encoding tags.
+            # Fall back to raw byte-preserving read via ISO-8859-1 (1-to-1 byte mapping) and decode with errors='replace'.
+            if not target_encoding and file_type == "sas7bdat":
+                try:
+                    _, header_meta = read_fn(self.file_path, metadataonly=True)
+                    header_enc = getattr(header_meta, "file_encoding", None)
+                    if header_enc:
+                        target_encoding = header_enc
+                except Exception:
+                    pass
+            if not target_encoding:
+                target_encoding = "UTF-8"
+
+            fallback_kwargs = dict(raw_kwargs)
+            fallback_kwargs["encoding"] = "ISO-8859-1"
+            df_raw, meta = read_fn(self.file_path, **fallback_kwargs)
+            recovered_from_bytes = True
+
+            codec_name = _resolve_python_codec(target_encoding)
+            decode_cache = {}
+
+            # Decode non-ASCII column names if any and keep metadata dicts in sync
+            if any(isinstance(c, str) and not c.isascii() for c in meta.column_names):
+                rename_map = {c: _redecode_latin1_str(c, codec_name, decode_cache) for c in meta.column_names}
+                meta.column_names = [rename_map[c] for c in meta.column_names]
+                df_raw.columns = [rename_map.get(c, c) for c in df_raw.columns]
+                for attr in (
+                    "column_names_to_labels",
+                    "original_variable_types",
+                    "readstat_variable_types",
+                    "variable_storage_width",
+                    "missing_user_values",
+                ):
+                    mapping = getattr(meta, attr, None)
+                    if isinstance(mapping, dict):
+                        setattr(meta, attr, {rename_map.get(k, k): v for k, v in mapping.items()})
+
+            # Decode DataFrame string columns (skip pure ASCII values for speed)
+            for col in meta.column_names:
+                r_type = (meta.readstat_variable_types or {}).get(col) or "string"
+                if r_type == "string" and col in df_raw.columns:
+                    df_raw[col] = df_raw[col].map(
+                        lambda v, c=codec_name, cache=decode_cache: _redecode_latin1_str(v, c, cache)
+                    )
+
+            # Decode column labels
+            if meta.column_names_to_labels:
+                meta.column_names_to_labels = {
+                    k: _redecode_latin1_str(v, codec_name, decode_cache)
+                    for k, v in meta.column_names_to_labels.items()
+                }
+
+            # Decode file label and table name if present
+            if getattr(meta, "file_label", None):
+                meta.file_label = _redecode_latin1_str(meta.file_label, codec_name, decode_cache)
+            if getattr(meta, "table_name", None):
+                meta.table_name = _redecode_latin1_str(meta.table_name, codec_name, decode_cache)
 
         # At this exact point, pyreadstat has already closed all OS file handles (Zero-Lock!)
 
@@ -254,6 +365,7 @@ class DatasetSession:
         created_str = meta.creation_time.isoformat() if getattr(meta, "creation_time", None) else None
         modified_str = meta.modification_time.isoformat() if getattr(meta, "modification_time", None) else None
 
+        reported_encoding = target_encoding if recovered_from_bytes else (getattr(meta, "file_encoding", None) or (self.encoding or "UTF-8"))
         self.metadata = {
             "filePath": self.file_path,
             "fileName": os.path.basename(self.file_path),
@@ -262,7 +374,7 @@ class DatasetSession:
             "datasetLabel": getattr(meta, "file_label", None) or "",
             "rowCount": len(df_clean),
             "columnCount": int(meta.number_columns),
-            "encoding": getattr(meta, "file_encoding", None) or (self.encoding or "UTF-8"),
+            "encoding": reported_encoding,
             "compression": str(getattr(meta, "file_compression", None) or "NONE"),
             "createdAt": created_str,
             "modifiedAt": modified_str,
@@ -284,8 +396,24 @@ class DatasetSession:
         companion = Path(catalog_path).with_suffix('.csv')
         if Path(catalog_path).is_file() and companion.is_file():
             return self.load_format_rules(companion)
+        # Only override catalog encoding when explicitly selected by user;
+        # otherwise let pyreadstat respect the catalog's own file header encoding.
         kwargs = {"encoding": self.encoding} if self.encoding else {}
-        _, cat_meta = pyreadstat.read_sas7bcat(catalog_path, **kwargs)
+        try:
+            _, cat_meta = pyreadstat.read_sas7bcat(catalog_path, **kwargs)
+        except UnicodeDecodeError:
+            _, cat_meta = pyreadstat.read_sas7bcat(catalog_path, encoding="ISO-8859-1")
+            codec_name = _resolve_python_codec(self.encoding or "UTF-8")
+            decode_cache = {}
+            decoded_labels = {}
+            for fmt_name, mapping in (cat_meta.value_labels or {}).items():
+                decoded_fmt = _redecode_latin1_str(fmt_name, codec_name, decode_cache)
+                decoded_labels[decoded_fmt] = {
+                    _redecode_latin1_str(k, codec_name, decode_cache):
+                    _redecode_latin1_str(v, codec_name, decode_cache)
+                    for k, v in mapping.items()
+                }
+            cat_meta.value_labels = decoded_labels
         result = {}
         for fmt_name, mapping in (cat_meta.value_labels or {}).items():
             clean_name = fmt_name.upper().rstrip(".")

@@ -91,6 +91,23 @@ class DatasetJsonTests(unittest.TestCase):
         self.assertEqual(session.query_rows(0, 10)["rows"], [])
         self.assertEqual(session.metadata["rowCount"], 0)
 
+    def test_integer_accepts_integral_decimal_lexemes_and_normalizes_them(self):
+        doc = header(1)
+        doc["columns"][1] = {
+            "itemOID": "IT.AVAL", "name": "AVAL", "label": "Analysis Value",
+            "dataType": "integer",
+        }
+        doc["rows"] = [["01-001", 63.0, True, "2026-01-02T03:04:05Z"]]
+        path = self.write(".json", json.dumps(doc))
+        session = DatasetJsonSession(path)
+        self.addCleanup(session.close)
+        self.assertEqual(session.query_rows(0, 1)["rows"][0]["AVAL"], "63")
+
+        doc["rows"] = [["01-001", 63.5, True, "2026-01-02T03:04:05Z"]]
+        path = self.write(".json", json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, r"rows\[0\]\.AVAL.*integer"):
+            DatasetJsonSession(path)
+
     def test_accepts_optional_file_oid_and_empty_labels(self):
         doc = header(0)
         doc.pop("fileOID")

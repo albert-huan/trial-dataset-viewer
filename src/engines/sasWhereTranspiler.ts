@@ -194,9 +194,9 @@ function tokenize(input: string): Token[] {
       continue;
     }
 
-    // 多字符比较、幂运算与逻辑符号: ^=, ~=, ¬=, !=, <>, >=, <=, **, ||, ==
+    // 多字符比较、幂运算、前缀匹配与逻辑符号: ^=, ~=, ¬=, !=, <>, >=, <=, **, ||, ==, =:
     const twoChar = input.slice(i, i + 2);
-    if (['^=', '~=', '¬=', '!=', '<>', '>=', '<=', '**', '||', '=='].includes(twoChar)) {
+    if (['^=', '~=', '¬=', '!=', '<>', '>=', '<=', '**', '||', '==', '=:'].includes(twoChar)) {
       tokens.push({ type: 'op', value: twoChar, raw: twoChar });
       i += 2;
       continue;
@@ -269,12 +269,14 @@ export function transpileSasWhereToSql(
     return '';
   }
 
-  // 允许用户误写开头的 "where " 前缀
-  const body = trimmed.replace(/^where\s+/i, '');
   const colMap = new Map<string, SasVariableMetadata>();
   for (const v of variables) {
     colMap.set(v.name.toUpperCase(), v);
   }
+  // 允许用户误写开头的 "where " 前缀，但当数据集本身有名为 WHERE 的列时避免误剥离
+  const body = !colMap.has('WHERE') && /^where\s+(?![=<>^~¬!])/i.test(trimmed)
+    ? trimmed.replace(/^where\s+/i, '')
+    : trimmed;
 
   const rawTokens = tokenize(body);
   // 过滤掉空白便于前瞻后顾，但保留必要空格输出
@@ -494,14 +496,21 @@ export function transpileSasWhereToSql(
 
     if (startsPredicate(p)) {
       const left = literalAt(p);
-      if (left?.type === 'number') {
+      if (left?.sql !== undefined) {
         const opTok = tokenAt(left.end);
         const op = opTok && ['op', 'ident'].includes(opTok.type) && comparisonOperators.get(opTok.value.toLowerCase());
         const right = tokenAt(left.end + 1);
         const meta = right && ['ident', 'name_literal'].includes(right.type) ? colMap.get(right.value.toUpperCase()) : undefined;
-        if (op && meta?.rawType === 'numeric' && meta.type === 'number' && endsPredicate(left.end + 2)) {
+        const normalizedOp = op ? (reverseComparison.get(op) ?? op) : undefined;
+        if (
+          normalizedOp &&
+          meta?.rawType === 'numeric' &&
+          meta.type === left.type &&
+          endsPredicate(left.end + 2) &&
+          (meta.type === 'number' || ['<', '<=', '<>'].includes(normalizedOp))
+        ) {
           for (let k = idx; k <= nonWsIndices[left.end + 1]; k++) consumed.add(k);
-          out[idx] = numberComparison(meta, reverseComparison.get(op) ?? op, left.sql);
+          out[idx] = numberComparison(meta, normalizedOp, left.sql);
           p = left.end + 1;
           continue;
         }
@@ -557,12 +566,12 @@ export function transpileSasWhereToSql(
         let sqlFrag: string;
         if (isNegPrefix) {
           sqlFrag = isChar
-            ? `(${quotedCol} IS NOT NULL AND ${quotedCol} <> '')`
+            ? `(${quotedCol} IS NOT NULL AND TRIM(${quotedCol}, ' ') <> '')`
             : `(${quotedCol} IS NOT NULL)`;
           consumed.add(idx);
         } else {
           sqlFrag = isChar
-            ? `(${quotedCol} IS NULL OR ${quotedCol} = '')`
+            ? `(${quotedCol} IS NULL OR TRIM(${quotedCol}, ' ') = '')`
             : `(${quotedCol} IS NULL)`;
         }
 
@@ -590,9 +599,14 @@ export function transpileSasWhereToSql(
       const opLower = opTok.value.toLowerCase();
       const meta = colMap.get(tok.value.toUpperCase())!;
       const comparison = ['op', 'ident'].includes(opTok.type) ? comparisonOperators.get(opLower) : undefined;
-      if (comparison && meta.rawType === 'numeric' && meta.type === 'number' && startsPredicate(p)) {
+      if (comparison && meta.rawType === 'numeric' && startsPredicate(p)) {
         const right = literalAt(p + 2);
-        if (right?.type === 'number' && endsPredicate(right.end)) {
+        if (
+          right?.sql !== undefined &&
+          right.type === meta.type &&
+          endsPredicate(right.end) &&
+          (meta.type === 'number' || ['<', '<=', '<>'].includes(comparison))
+        ) {
           for (let k = idx; k <= nonWsIndices[right.end - 1]; k++) consumed.add(k);
           out[idx] = numberComparison(meta, comparison, right.sql);
           p = right.end - 1;
@@ -668,40 +682,41 @@ export function transpileSasWhereToSql(
         }
       }
 
-      // 3. 检测 SAS 字符串包含: col contains "val" 或 col ? "val" 或 col not contains "val"
-      let isNegContains = false;
-      let containsIdx = opIdx;
+      // 3. 检测 SAS 字符串包含 (contains / ?) 与前缀匹配 (=:)
+      let isNegStringOp = false;
+      let stringOpIdx = opIdx;
       let valPos = p + 2;
       if (
         opTok.type === 'ident' &&
         opLower === 'not' &&
         p + 3 < nonWsIndices.length &&
-        ['contains', '?'].includes(rawTokens[nonWsIndices[p + 2]].value.toLowerCase())
+        ['contains', '?', '=:'].includes(rawTokens[nonWsIndices[p + 2]].value.toLowerCase())
       ) {
-        isNegContains = true;
-        containsIdx = nonWsIndices[p + 2];
+        isNegStringOp = true;
+        stringOpIdx = nonWsIndices[p + 2];
         valPos = p + 3;
       }
 
-      const cTok = rawTokens[containsIdx];
-      if (
-        valPos < nonWsIndices.length &&
-        ((cTok.type === 'ident' && cTok.value.toLowerCase() === 'contains') ||
-          (cTok.type === 'op' && cTok.value === '?'))
-      ) {
+      const cTok = rawTokens[stringOpIdx];
+      const isContainsOp =
+        (cTok.type === 'ident' && cTok.value.toLowerCase() === 'contains') ||
+        (cTok.type === 'op' && cTok.value === '?');
+      const isStartsWithOp = cTok.type === 'op' && cTok.value === '=:';
+      if (valPos < nonWsIndices.length && (isContainsOp || isStartsWithOp)) {
         const valIdx = nonWsIndices[valPos];
         const valTok = rawTokens[valIdx];
         if (valTok.type === 'single_quote' || valTok.type === 'double_quote') {
           const meta = colMap.get(tok.value.toUpperCase())!;
           const quotedCol = quoteSqlIdent(meta.name);
           const lit = escapeSqlLiteral(valTok.value);
+          const fnName = isStartsWithOp ? 'STARTS_WITH' : 'CONTAINS';
           for (let k = idx; k <= valIdx; k++) {
             consumed.add(k);
             out[k] = '';
           }
-          out[idx] = isNegContains
-            ? `NOT CONTAINS(COALESCE(CAST(${quotedCol} AS VARCHAR), ''), ${lit})`
-            : `CONTAINS(COALESCE(CAST(${quotedCol} AS VARCHAR), ''), ${lit})`;
+          out[idx] = isNegStringOp
+            ? `NOT ${fnName}(COALESCE(CAST(${quotedCol} AS VARCHAR), ''), ${lit})`
+            : `${fnName}(COALESCE(CAST(${quotedCol} AS VARCHAR), ''), ${lit})`;
           p = valPos;
           continue;
         }

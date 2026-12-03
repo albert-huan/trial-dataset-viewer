@@ -223,21 +223,26 @@ export class PyDuckDaemonClient implements vscode.Disposable {
       this.outputChannel.appendLine('[RDS] Using the configured Rscript worker and DuckDB adapter; SAS engine selection does not apply.');
     }
     if (!this.proc) await this.ensureStarted();
-    const child = this.proc;
-    const metadata = await this.sendRpc<SasDatasetMetadata>('open', {
-      sessionId,
-      filePath,
-      encoding,
-      autoDetectCatalog,
-      ...(rds ? {
-        rscriptPath: vscode.workspace
-          .getConfiguration('sasdatasetsViewer', vscode.Uri.file(filePath))
-          .get<string>('rscriptPath', '')
-          .trim(),
-      } : {}),
-    });
-    if (child === this.proc && child) this.pythonSessions.add(sessionId);
-    return metadata;
+    if (this.disposed) throw new Error('SAS 引擎已关闭');
+    this.pythonSessions.add(sessionId);
+    try {
+      const metadata = await this.sendRpc<SasDatasetMetadata>('open', {
+        sessionId,
+        filePath,
+        encoding,
+        autoDetectCatalog,
+        ...(rds ? {
+          rscriptPath: vscode.workspace
+            .getConfiguration('sasdatasetsViewer', vscode.Uri.file(filePath))
+            .get<string>('rscriptPath', '')
+            .trim(),
+        } : {}),
+      });
+      return metadata;
+    } catch (error) {
+      this.pythonSessions.delete(sessionId);
+      throw error;
+    }
   }
 
   async reloadDataset(sessionId: string, encoding?: string): Promise<SasDatasetMetadata> {

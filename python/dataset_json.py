@@ -282,7 +282,13 @@ def _validate_row(row, columns, row_number):
         if data_type in {"string", "date", "datetime", "time", "uri"}:
             valid = isinstance(value, str)
         elif data_type == "integer":
-            valid = isinstance(value, int) and not isinstance(value, bool)
+            valid = (
+                isinstance(value, int) and not isinstance(value, bool)
+            ) or (
+                isinstance(value, Decimal)
+                and value.is_finite()
+                and value == value.to_integral_value()
+            )
         elif data_type == "decimal":
             valid = (
                 isinstance(value, str)
@@ -304,7 +310,10 @@ def _validate_row(row, columns, row_number):
             )
         # Keep JSON numbers as exact decimal text in the viewer transport. In
         # particular, Dataset-JSON decimal values are strings by definition.
-        values.append(str(value) if data_type in _NUMERIC_TYPES or data_type == "boolean" else value)
+        if data_type == "integer":
+            values.append(str(int(value)))
+        else:
+            values.append(str(value) if data_type in _NUMERIC_TYPES or data_type == "boolean" else value)
     return values
 
 

@@ -150,6 +150,7 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
       reloadTimer = setTimeout(async () => {
         try {
           const updatedMeta = await this.daemon.reloadDataset(document.sessionId);
+          if (disposed) return;
           sessionEntry.metadata = updatedMeta;
           postToWebview({ type: 'DATASET_RELOADED', payload: { metadata: updatedMeta } });
           postToWebview({
@@ -307,11 +308,15 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
               document.sessionId,
               msg.payload.encoding
             );
+            if (disposed) break;
             sessionEntry.metadata = newMeta;
             postToWebview({ type: 'DATASET_RELOADED', payload: { metadata: newMeta } });
             postToWebview({
               type: 'STATUS_TOAST',
-              payload: { message: `字符编码已切换为 ${msg.payload.encoding}`, level: 'info' },
+              payload: {
+                message: `字符编码已切换为 ${msg.payload.encoding === 'auto' ? `自动 (${newMeta.encoding})` : msg.payload.encoding}`,
+                level: 'info',
+              },
             });
             break;
           }

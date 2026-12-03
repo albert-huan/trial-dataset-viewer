@@ -18,6 +18,7 @@ export interface PersistedViewportState {
   orderBy?: Array<{ column: string; direction: 'ASC' | 'DESC' }>;
   headerMode?: 'name-label-format' | 'name-label' | 'name-only' | 'label-only';
   valueMode?: 'formatted' | 'raw' | 'code-and-label';
+  selectedEncoding?: string;
   activeTab?: 'table' | 'variables';
   scrollTop?: number;
 }

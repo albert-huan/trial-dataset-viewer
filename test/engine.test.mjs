@@ -319,7 +319,7 @@ test('SAS Viya WHERE Transpiler — converts double-quoted strings, mnemonics, s
 
   // 3. SAS ^missing(char_col) vs missing(num_col)
   const sql3 = transpileSasWhereToSql('^missing(USUBJID) and missing(AVAL)', sampleVars);
-  assert.equal(sql3, `("USUBJID" IS NOT NULL AND "USUBJID" <> '') AND ("AVAL" IS NULL)`);
+  assert.equal(sql3, `("USUBJID" IS NOT NULL AND TRIM("USUBJID", ' ') <> '') AND ("AVAL" IS NULL)`);
 
   // 4. SAS date literal "01MAY2023"d and contains operator
   const sql4 = transpileSasWhereToSql('ADT >= "01MAY2023"d and USUBJID contains "701"', sampleVars);
@@ -327,6 +327,43 @@ test('SAS Viya WHERE Transpiler — converts double-quoted strings, mnemonics, s
     sql4,
     `"ADT" >= DATE '2023-05-01' AND CONTAINS(COALESCE(CAST("USUBJID" AS VARCHAR), ''), '701')`
   );
+});
+
+test('SAS WHERE handles temporal missing semantics, space-only blank trim, =: prefix, and WHERE column name', () => {
+  const vars = [
+    { index: 0, name: 'ADT', label: '', type: 'date', rawType: 'numeric', sasFormat: 'DATE9.', storageWidth: 8 },
+    { index: 1, name: 'USUBJID', label: '', type: 'string', rawType: 'character', sasFormat: '$20.', storageWidth: 20 },
+    { index: 2, name: 'WHERE', label: '', type: 'string', rawType: 'character', sasFormat: '$10.', storageWidth: 10 },
+  ];
+  assert.equal(transpileSasWhereToSql("WHERE = 'LEFT'", vars), `"WHERE" = 'LEFT'`);
+  assert.equal(
+    transpileSasWhereToSql("USUBJID =: 'STUDY_01'", vars),
+    `STARTS_WITH(COALESCE(CAST("USUBJID" AS VARCHAR), ''), 'STUDY_01')`
+  );
+  const predicates = [
+    "ADT < '02MAY2023'd",
+    "ADT ^= '01MAY2023'd",
+    "'02MAY2023'd > ADT",
+    "missing(USUBJID)",
+    "^missing(USUBJID)",
+    "USUBJID =: 'STUDY_01'",
+    "USUBJID not =: '50%'",
+  ].map(expr => transpileSasWhereToSql(expr, vars));
+  const result = execFileSync('python', ['-c', [
+    'import json, sys, duckdb',
+    'with duckdb.connect() as db:',
+    `    source = "(VALUES (1, NULL::DATE, '   '), (2, DATE '2023-05-01', 'STUDY_01-A'), (3, DATE '2023-05-02', 'STUDY-01-B'), (4, DATE '2023-05-03', '\\t'), (5, DATE '2023-05-04', '50%done')) AS t(id, ADT, USUBJID)"`,
+    '    print(json.dumps([[r[0] for r in db.execute(f"SELECT id FROM {source} WHERE {p} ORDER BY id").fetchall()] for p in json.load(sys.stdin)]))',
+  ].join('\n')], { cwd: rootDir, input: JSON.stringify(predicates), encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(result), [
+    [1, 2],
+    [1, 3, 4, 5],
+    [1, 2],
+    [1],
+    [2, 3, 4, 5],
+    [2],
+    [1, 2, 3, 4],
+  ]);
 });
 
 for (const fixture of ['adlb.xpt', 'adlb_v8.v8xpt']) {
