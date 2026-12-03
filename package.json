@@ -5,7 +5,7 @@
     "name": "Albert.Huan"
   },
   "description": "Read-only clinical dataset viewer for SAS, XPORT, CDISC Dataset-JSON v1.1, and RDS data frames.",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "publisher": "albert-huan",
   "icon": "icon.png",
   "license": "Apache-2.0",
@@ -41,6 +41,13 @@
     "onCustomEditor:trialDatasetWorkbench.rdsEditor"
   ],
   "contributes": {
+    "configurationDefaults": {
+      "workbench.editorAssociations": {
+        "*.rds": "trialDatasetWorkbench.rdsEditor",
+        "*.json": "trialDatasetWorkbench.datasetJsonEditor",
+        "*.ndjson": "trialDatasetWorkbench.datasetJsonEditor"
+      }
+    },
     "customEditors": [
       {
         "viewType": "sasdatasetsViewer.editor",
@@ -60,7 +67,7 @@
             "filenamePattern": "*.{json,JSON,ndjson,NDJSON}"
           }
         ],
-        "priority": "option"
+        "priority": "default"
       },
       {
         "viewType": "trialDatasetWorkbench.rdsEditor",
@@ -70,7 +77,7 @@
             "filenamePattern": "*.{rds,RDS}"
           }
         ],
-        "priority": "option"
+        "priority": "default"
       }
     ],
     "commands": [

@@ -108,6 +108,34 @@ class DatasetJsonTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"rows\[0\]\.AVAL.*integer"):
             DatasetJsonSession(path)
 
+    def test_decimal_accepts_padded_numbers_and_na_missing_token(self):
+        doc = header(2)
+        doc["rows"] = [
+            ["01-001", "  3.00000000000000  ", True, "2026-01-02T03:04:05Z"],
+            ["01-002", "       NA       ", False, None],
+        ]
+        path = self.write(".json", json.dumps(doc))
+        session = DatasetJsonSession(path)
+        self.addCleanup(session.close)
+        rows = session.query_rows(0, 2)["rows"]
+        self.assertEqual(rows[0]["AVAL"], "3.00000000000000")
+        self.assertIsNone(rows[1]["AVAL"])
+
+        doc["rows"][0][1] = "not-a-number"
+        path = self.write(".json", json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, r"rows\[0\]\.AVAL.*decimal"):
+            DatasetJsonSession(path)
+
+    def test_adadas_dataset_json_fixture_opens(self):
+        path = Path(__file__).resolve().parent / "datasetjson" / "adam" / "adadas.json"
+        if not path.is_file():
+            self.skipTest("local clinical ADaM fixture not present")
+        session = DatasetJsonSession(str(path))
+        self.addCleanup(session.close)
+        self.assertEqual(session.metadata["rowCount"], 12463)
+        page = session.query_rows(0, 1)["rows"][0]
+        self.assertEqual(page["VISITNUM"], "3")
+
     def test_accepts_optional_file_oid_and_empty_labels(self):
         doc = header(0)
         doc.pop("fileOID")

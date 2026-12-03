@@ -8,8 +8,10 @@ Trial Dataset Viewer 是一款用于 VS Code 的临床数据只读查看扩展�
 | --- | --- | --- |
 | SAS7BDAT（`.sas7bdat`） | 在 VS Code 中直接打开 | 查看数据和变量元数据；可筛选、排序、统计及导出。 |
 | XPORT（`.xpt`、`.v8xpt`） | 在 VS Code 中直接打开 | 查看数据和变量元数据；可筛选、排序、统计及导出。 |
-| Dataset-JSON v1.1（`.json`、`.ndjson`） | 右键文件，选择 **Trial Dataset Viewer: Open Dataset-JSON / NDJSON...** | 只读分页浏览，保留支持的列类型、数值精度及 CDISC 元数据。普通 JSON、v1.0 和不支持的结构不会作为临床数据打开。 |
-| RDS（`.rds`） | 右键文件，选择 **Trial Dataset Viewer: Open RDS Data Frame...** | 只读分页预览 `data.frame` 和 `tibble`，支持 factor、常见原子列、Date、POSIXct 与 NA。复杂列和其他 R 对象会明确拒绝。 |
+| Dataset-JSON v1.1（`.json`、`.ndjson`） | 默认双击直接在 Trial Dataset Viewer 中打开；也可右键手动选择 **Trial Dataset Viewer: Open Dataset-JSON / NDJSON...** | 只读分页浏览，保留支持的列类型、数值精度及 CDISC 元数据。普通 JSON、v1.0 和不支持的结构不会作为临床数据打开。 |
+| RDS（`.rds`） | 默认双击直接在 Trial Dataset Viewer 中打开；也可右键手动选择 **Trial Dataset Viewer: Open RDS Data Frame...** | 只读分页预览 `data.frame` 和 `tibble`，支持 factor、常见原子列、Date、POSIXct 与 NA。复杂列和其他 R 对象会明确拒绝。 |
+
+JSON/NDJSON 和 RDS 默认关联到 Trial Dataset Viewer。若希望某种扩展名继续由 VS Code 文本编辑器或其他编辑器打开，可在设置中修改 **Workbench › Editor: Associations**，将对应模式设为 `default`，例如 `*.json: default` 或 `*.rds: default`。关联也可按扩展名分别调整；右键打开命令仍可手动使用查看器。
 
 ## 主要功能
 
@@ -42,7 +44,7 @@ RDS 预览还需要本机安装 R。扩展会尝试探测 Windows 上的 R 安�
 
    仅使用 SAS/XPORT 的 WASM 浏览模式时，可跳过 Python 依赖。Dataset-JSON、RDS 和默认分析模式需要 Python；RDS 预览还需要 R。
 
-4. 在资源管理器中打开 SAS/XPORT 文件。Dataset-JSON 和 RDS 文件请右键并选择对应的 **Trial Dataset Viewer: Open ...** 命令，也可从命令面板执行。
+4. 在资源管理器中双击打开 SAS/XPORT、Dataset-JSON 或 RDS 文件；也可右键文件并选择对应的 **Trial Dataset Viewer: Open ...** 命令，或从命令面板执行。
 
 ## 已知限制
 

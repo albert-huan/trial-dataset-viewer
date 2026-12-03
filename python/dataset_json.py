@@ -32,8 +32,9 @@ _SUPPORTED_DATA_TYPES = {
 }
 _NUMERIC_TYPES = {"integer", "decimal", "float", "double"}
 _DATETIME = re.compile(
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-    r"(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?$"
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}"
+    r"(?::[0-9]{2}(?:\.[0-9]+)?)?"
+    r"(?:Z|[+-][0-9]{2}:[0-9]{2})?$"
 )
 _ROOT_PROPERTIES = {
     "datasetJSONCreationDateTime", "datasetJSONVersion", "fileOID",
@@ -182,7 +183,7 @@ def _validate_header(header: dict):
         if key in header and not isinstance(header[key], str):
             raise ValueError(f"Dataset-JSON property {key!r} must be a string.")
     created_at = header.get("datasetJSONCreationDateTime")
-    if not _valid_datetime(created_at):
+    if not _valid_datetime(created_at, require_seconds=True):
         raise ValueError("Dataset-JSON requires datasetJSONCreationDateTime in ISO 8601 form.")
     if "dbLastModifiedDateTime" in header:
         modified_at = header["dbLastModifiedDateTime"]
@@ -255,8 +256,10 @@ def _validate_columns(columns):
         if target_type == "integer" and data_type not in {"date", "datetime", "time"}:
             raise ValueError(f"{where}.targetDataType 'integer' is supported only for date/time columns.")
 
-def _valid_datetime(value) -> bool:
+def _valid_datetime(value, require_seconds=False) -> bool:
     if not isinstance(value, str) or not _DATETIME.fullmatch(value):
+        return False
+    if require_seconds and not re.match(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}", value):
         return False
     try:
         datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
@@ -290,11 +293,14 @@ def _validate_row(row, columns, row_number):
                 and value == value.to_integral_value()
             )
         elif data_type == "decimal":
-            valid = (
-                isinstance(value, str)
-                and bool(_JSON_NUMBER.fullmatch(value))
-                and column.get("targetDataType") == "decimal"
-            )
+            if isinstance(value, str) and column.get("targetDataType") == "decimal":
+                decimal_text = value.strip()
+                # ADaM exports commonly use space-padded numeric strings and
+                # the conventional "NA" token for a missing decimal value.
+                if decimal_text.upper() == "NA":
+                    values.append(None)
+                    continue
+                valid = bool(_JSON_NUMBER.fullmatch(decimal_text))
         elif data_type in {"float", "double"}:
             valid = (
                 isinstance(value, (int, Decimal, float))
@@ -312,6 +318,8 @@ def _validate_row(row, columns, row_number):
         # particular, Dataset-JSON decimal values are strings by definition.
         if data_type == "integer":
             values.append(str(int(value)))
+        elif data_type == "decimal":
+            values.append(value.strip())
         else:
             values.append(str(value) if data_type in _NUMERIC_TYPES or data_type == "boolean" else value)
     return values
