@@ -134,7 +134,7 @@ writeLines("not an RDS file", args[[7]])
             self.addCleanup(zero_column_session.close)
             self.assertEqual(zero_column_session.metadata["rowCount"], 2)
             self.assertEqual(zero_column_session.metadata["columnCount"], 0)
-            self.assertEqual(zero_column_session.query_rows(0, 10)["rows"], [{}, {}])
+            self.assertEqual(zero_column_session.query_rows(0, 10)["rows"], [{"__rowNum__": 1}, {"__rowNum__": 2}])
 
             empty_session = RdsSession(str(empty_path), self.rscript, worker)
             self.addCleanup(empty_session.close)

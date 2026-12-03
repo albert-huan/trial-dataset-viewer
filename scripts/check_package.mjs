@@ -59,6 +59,7 @@ const required = [
   'dist/readstat/READSTAT-LICENSE.txt',
   'python/sas_worker.py',
   'python/dataset_json.py',
+  'python/session_common.py',
   'python/rds_dataset.py',
   'python/rds_worker.R',
 ];

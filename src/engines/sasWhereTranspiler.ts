@@ -4,6 +4,7 @@ interface Token {
   type:
     | 'single_quote'
     | 'double_quote'
+    | 'name_literal'
     | 'sas_date'
     | 'sas_datetime'
     | 'sas_time'
@@ -127,6 +128,7 @@ function tokenize(input: string): Token[] {
       let start = i;
       i++;
       let inner = '';
+      let closed = false;
       while (i < n) {
         if (input[i] === quote) {
           if (i + 1 < n && input[i + 1] === quote) {
@@ -135,6 +137,7 @@ function tokenize(input: string): Token[] {
             continue;
           }
           i++;
+          closed = true;
           break;
         }
         inner += input[i];
@@ -142,7 +145,12 @@ function tokenize(input: string): Token[] {
       }
 
       // 检查紧随引号的 dt / d / t 后缀（后面不能紧跟字母数字下划线）
+      if (!closed) throw new Error('WHERE 表达式包含未闭合的引号。');
       const rest = input.slice(i);
+      if (/^n(?![A-Za-z0-9_])/i.test(rest)) {
+        tokens.push({ type: 'name_literal', value: inner, raw: input.slice(start, ++i) });
+        continue;
+      }
       const dtMatch = /^(dt|d|t)(?![A-Za-z0-9_])/i.exec(rest);
       if (dtMatch) {
         const suffix = dtMatch[1].toLowerCase();
@@ -179,6 +187,7 @@ function tokenize(input: string): Token[] {
       i++;
       continue;
     }
+    if (ch === ';') throw new Error('WHERE 表达式不允许使用语句分隔符。');
     if (ch === ',') {
       tokens.push({ type: 'comma', value: ',', raw: ',' });
       i++;
@@ -392,7 +401,7 @@ export function transpileSasWhereToSql(
         const sql = finiteNumber(render(arg.sql));
         left = { ...arg, sql, rank: `CASE WHEN ${sql} IS NULL THEN 1 ELSE 28 END`, end: arg.end + 1, computed: true };
       }
-    } else if (token && ['ident', 'double_quote'].includes(token.type)) {
+    } else if (token && ['ident', 'name_literal'].includes(token.type)) {
       const meta = colMap.get(token.value.toUpperCase());
       if (meta?.rawType === 'numeric' && meta.type === 'number') {
         left = { sql: `CAST(${quoteSqlIdent(meta.name)} AS DOUBLE)`, rank: rankSql(meta), end: start + 1, columns: 1, computed: false };
@@ -489,7 +498,7 @@ export function transpileSasWhereToSql(
         const opTok = tokenAt(left.end);
         const op = opTok && ['op', 'ident'].includes(opTok.type) && comparisonOperators.get(opTok.value.toLowerCase());
         const right = tokenAt(left.end + 1);
-        const meta = right && ['ident', 'double_quote'].includes(right.type) ? colMap.get(right.value.toUpperCase()) : undefined;
+        const meta = right && ['ident', 'name_literal'].includes(right.type) ? colMap.get(right.value.toUpperCase()) : undefined;
         if (op && meta?.rawType === 'numeric' && meta.type === 'number' && endsPredicate(left.end + 2)) {
           for (let k = idx; k <= nonWsIndices[left.end + 1]; k++) consumed.add(k);
           out[idx] = numberComparison(meta, reverseComparison.get(op) ?? op, left.sql);
@@ -503,7 +512,7 @@ export function transpileSasWhereToSql(
       const opToken = tokenAt(p + 1);
       const op = opToken && ['op', 'ident'].includes(opToken.type) && comparisonOperators.get(opToken.value.toLowerCase());
       const right = tokenAt(p + 2);
-      const meta = right && ['ident', 'double_quote'].includes(right.type) ? colMap.get(right.value.toUpperCase()) : undefined;
+      const meta = right && ['ident', 'name_literal'].includes(right.type) ? colMap.get(right.value.toUpperCase()) : undefined;
       if (op && meta && startsPredicate(p) && endsPredicate(p + 3)) {
         for (let k = idx; k <= nonWsIndices[p + 2]; k++) consumed.add(k);
         out[idx] = missingComparison(meta, reverseComparison.get(op) ?? op, tok.value);
@@ -537,7 +546,7 @@ export function transpileSasWhereToSql(
         rawTokens[mIdx].type === 'ident' &&
         ['missing', 'ismissing'].includes(rawTokens[mIdx].value.toLowerCase()) &&
         rawTokens[openIdx].type === 'paren_open' &&
-        (rawTokens[argIdx].type === 'ident' || rawTokens[argIdx].type === 'double_quote') &&
+        (rawTokens[argIdx].type === 'ident' || rawTokens[argIdx].type === 'name_literal') &&
         rawTokens[closeIdx].type === 'paren_close'
       ) {
         const colCandidate = rawTokens[argIdx].value;
@@ -571,7 +580,7 @@ export function transpileSasWhereToSql(
     // 2. 检测 col (= | eq | == | ^= | ~= | ¬= | != | <> | ne) . (或 .A~.Z)
     if (
       p + 2 < nonWsIndices.length &&
-      (tok.type === 'ident' || tok.type === 'double_quote') &&
+      (tok.type === 'ident' || tok.type === 'name_literal') &&
       colMap.has(tok.value.toUpperCase())
     ) {
       const opIdx = nonWsIndices[p + 1];
@@ -711,12 +720,12 @@ export function transpileSasWhereToSql(
     if (
       inListParenDepth !== -1 &&
       currentParenDepth === inListParenDepth &&
-      ['single_quote', 'double_quote', 'number', 'sas_date', 'sas_datetime'].includes(tok.type)
+      ['single_quote', 'double_quote', 'number', 'sas_date', 'sas_datetime', 'sas_time'].includes(tok.type)
     ) {
       const prevIdx = findPrevNonWs(p);
       if (
         prevIdx !== -1 &&
-        ['single_quote', 'double_quote', 'number', 'sas_date', 'sas_datetime'].includes(
+        ['single_quote', 'double_quote', 'number', 'sas_date', 'sas_datetime', 'sas_time'].includes(
           rawTokens[prevIdx].type
         )
       ) {
@@ -745,16 +754,11 @@ function renderSingleToken(
 ): string {
   switch (tok.type) {
     case 'single_quote':
+    case 'double_quote':
       return escapeSqlLiteral(tok.value);
 
-    case 'double_quote': {
-      // 如果双引号内恰好是当前数据集已知列名，则视为列名标识符；否则视为 SAS 双引号字符串字面量！
-      const meta = colMap.get(tok.value.toUpperCase());
-      if (meta) {
-        return quoteSqlIdent(meta.name);
-      }
-      return escapeSqlLiteral(tok.value);
-    }
+    case 'name_literal':
+      return quoteSqlIdent(colMap.get(tok.value.toUpperCase())?.name ?? tok.value);
 
     case 'sas_date':
     case 'sas_datetime':

@@ -6,7 +6,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { transformSync } from 'esbuild';
+import { createRequire } from 'node:module';
+import { buildSync, transformSync } from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -20,6 +21,72 @@ const formatSource = fs.readFileSync(path.join(rootDir, 'src/webview/catalog.ts'
 const { catalogLabel } = await import(`data:text/javascript;base64,${Buffer.from(transformSync(formatSource, { loader: 'ts', format: 'esm' }).code).toString('base64')}`);
 const filterSource = fs.readFileSync(path.join(rootDir, 'src/webview/cellFilter.ts'), 'utf8');
 const { cellFilter } = await import(`data:text/javascript;base64,${Buffer.from(transformSync(filterSource, { loader: 'ts', format: 'esm' }).code).toString('base64')}`);
+
+async function loadSource(relativePath) {
+  const source = fs.readFileSync(path.join(rootDir, relativePath), 'utf8');
+  const { code } = transformSync(source, { loader: 'ts', format: 'esm' });
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+}
+
+test('SAS quoted strings stay literals even when a column has the same name', () => {
+  const vars = ['PARAMCD', 'ALT', 'Lab Test', "Test's Name"].map(name => ({ name, type: 'string', rawType: 'character' }));
+  assert.equal(transpileSasWhereToSql('PARAMCD = "ALT"', vars), `"PARAMCD" = 'ALT'`);
+  assert.equal(transpileSasWhereToSql(`'Lab Test'n = "ALT"n`, vars), `"Lab Test" = "ALT"`);
+  assert.equal(transpileSasWhereToSql(`'Test''s Name'N = "ALT"`, vars), `"Test's Name" = 'ALT'`);
+  assert.throws(() => transpileSasWhereToSql('PARAMCD = "ALT', vars), /未闭合/);
+  assert.throws(() => transpileSasWhereToSql('PARAMCD = "ALT";', vars), /语句分隔符/);
+  assert.equal(transpileSasWhereToSql('PARAMCD = "ALT;AST"', vars), `"PARAMCD" = 'ALT;AST'`);
+});
+
+test('read snippets use format-specific readers and escape names and paths', async () => {
+  const { buildLoadSnippet, loadSnippetOptions } = await loadSource('src/editor/loadSnippet.ts');
+  const file = 'D:\\trial\\sample"data.ndjson';
+  const script = buildLoadSnippet(file, '2-lab', 'python');
+  assert.ok(script.includes(`open(${JSON.stringify(file)},`));
+  assert.match(script, /ds_2_lab = \[json\.loads/);
+  assert.match(buildLoadSnippet('trial.json', 'class', 'python'), /ds_class = json\.load\(f\)/);
+  assert.match(buildLoadSnippet('trial.v8xpt', 'x', 'python'), /pyreadstat\.read_xport/);
+  assert.match(buildLoadSnippet('trial.rds', 'x', 'r'), /base::readRDS/);
+  assert.deepEqual(loadSnippetOptions('TRIAL.RDS').map(option => option.lang), ['r']);
+  assert.equal(buildLoadSnippet(file, 'x', 'r'), undefined);
+  assert.equal(buildLoadSnippet('trial.rds', 'x', 'python'), undefined);
+});
+
+test('numeric cell calculations accept finite numeric text but not character codes', async () => {
+  const { numericCellValue } = await loadSource('src/webview/numericCell.ts');
+  assert.equal(numericCellValue('1.5e-5', 'number'), 1.5e-5);
+  assert.equal(numericCellValue('-.5', 'number'), -0.5);
+  assert.equal(numericCellValue('0', 'number'), 0);
+  assert.equal(numericCellValue('001', 'string'), undefined);
+  for (const invalid of ['', ' ', 'NA', 'Inf', '1e500', '0x10', null, NaN]) {
+    assert.equal(numericCellValue(invalid, 'number'), undefined);
+  }
+});
+
+test('daemon startup rejects invalid Python configuration and can retry', { timeout: 5000 }, async () => {
+  const require = createRequire(import.meta.url);
+  let pythonPath = path.join(rootDir, 'missing-interpreter-for-regression-test');
+  const vscode = {
+    workspace: { getConfiguration: () => ({ get: (name, fallback) => name === 'pythonPath' ? pythonPath : fallback }) },
+    window: { createOutputChannel: () => ({ appendLine() {}, dispose() {} }) },
+  };
+  const { outputFiles } = buildSync({
+    entryPoints: [path.join(rootDir, 'src/engines/PyDuckDaemonClient.ts')],
+    bundle: true, external: ['vscode'], format: 'cjs', platform: 'node', write: false,
+  });
+  const module = { exports: {} };
+  new Function('module', 'require', '__dirname', outputFiles[0].text)(module, name => name === 'vscode' ? vscode : require(name), rootDir);
+  const daemon = new module.exports.PyDuckDaemonClient(rootDir);
+  try {
+    const failures = await Promise.allSettled([daemon.reloadDataset('first'), daemon.reloadDataset('second')]);
+    assert.ok(failures.every(result => result.status === 'rejected' && /ENOENT/.test(result.reason.message)));
+    pythonPath = 'python';
+    await assert.rejects(daemon.reloadDataset('first'), /not open/);
+    assert.equal(daemon.hasOpenSession('first'), false);
+  } finally {
+    daemon.dispose();
+  }
+});
 
 test('typed temporal literals can share a list or range with SAS missing codes', () => {
   const vars = [['ADT', 'date'], ['ADTM', 'datetime'], ['ATM', 'time']].map(([name, type]) => ({ name, type, rawType: 'numeric' }));
@@ -177,8 +244,27 @@ test('cell filters preserve exact SAS missing codes and quote text literals', ()
     assert.equal(transpileSasWhereToSql(cellFilter('VALUE', null, code), numeric),
       `("VALUE" IS NULL AND sas_missing_code(__sas_row_id__, 'VALUE') = '${suffix || '.'}')`);
   }
-  assert.equal(cellFilter('VALUE', null, '._', true), '"VALUE" ^= ._');
-  assert.equal(cellFilter('TEXT', "O'Brien"), '"TEXT" = \'O\'\'Brien\'');
+  assert.equal(cellFilter('VALUE', null, '._', true), "'VALUE'n ^= ._");
+  assert.equal(cellFilter("Patient's Text", "O'Brien"), "'Patient''s Text'n = 'O''Brien'");
+});
+
+test('filter controls emit typed temporal constants and preserve quoted list items', async () => {
+  const { sasFilterValue, sasFilterList } = await loadSource('src/webview/cellFilter.ts');
+  assert.equal(sasFilterValue(' +.5 ', 'number', true), '.5');
+  assert.equal(sasFilterValue('1.5e-5', 'number'), '1.5e-5');
+  assert.equal(sasFilterValue('.a', 'number', true), '.A');
+  assert.equal(sasFilterValue('1.5e-5', 'string'), "'1.5e-5'");
+  assert.equal(sasFilterValue('2023-05-01', 'date'), "'01MAY2023'd");
+  assert.equal(sasFilterValue('2023-05-01T08:30:00.125', 'datetime'), "'01MAY2023:08:30:00.125'dt");
+  assert.equal(sasFilterValue('08:30:00.125', 'time'), "'08:30:00.125't");
+  assert.deepEqual(sasFilterList(`"hello, world" 'O''Brien' .A '08:30't`), ['"hello, world"', "'O''Brien'", '.A', "'08:30't"]);
+  const vars = [
+    { name: 'Lab Date', type: 'date', rawType: 'numeric' },
+    { name: 'Lab Time', type: 'time', rawType: 'numeric' },
+  ];
+  assert.match(transpileSasWhereToSql(`'Lab Date'n IN (.A ${sasFilterValue('2023-05-01', 'date')})`, vars), /DATE '2023-05-01'/);
+  assert.match(transpileSasWhereToSql(`'Lab Date'n BETWEEN .A AND ${sasFilterValue('2023-05-01', 'date')}`, vars), /DATE '2023-05-01'/);
+  assert.match(transpileSasWhereToSql(`'Lab Time'n IN ('08:30't '09:00't)`, vars), /TIME '08:30:00',\s+TIME '09:00:00'/);
 });
 
 test('Catalog companion labels agree with the SAS 9.4 PUT results for every fixture row', () => {

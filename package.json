@@ -5,7 +5,7 @@
     "name": "Albert.Huan"
   },
   "description": "Read-only clinical dataset viewer for SAS, XPORT, CDISC Dataset-JSON v1.1, and RDS data frames.",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "publisher": "albert-huan",
   "icon": "icon.png",
   "license": "Apache-2.0",
@@ -195,6 +195,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test test/engine.test.mjs",
     "test:wasm": "node --test test/readstat-wasm.test.mjs",
+    "test:all": "npm run typecheck && npm run build && npm test && npm run test:wasm && python -m unittest discover -s test",
     "test:golden": "node scripts/run_golden.mjs",
     "benchmark:ipc": "node scripts/benchmark_ipc.mjs",
     "package:check": "node scripts/check_package.mjs",

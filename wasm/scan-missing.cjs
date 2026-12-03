@@ -11,12 +11,21 @@ async function main() {
     const size = fs.fstatSync(fd).size;
     let diagnostic = '';
     const columns = new Map();
+    const batch = [];
+    const flush = () => {
+      if (!batch.length) return;
+      fs.writeFileSync(1, batch.join(''));
+      batch.length = 0;
+    };
     module.source = { size, read: (heap, dest, pos, length) => fs.readSync(fd, heap, dest, length, pos) };
     module.sink = {
       metadata() {},
       column(index, name) { columns.set(index, name); return selected.has(name); },
       value(row, col, _value, tag) {
-        if (tag === 95) fs.writeSync(1, JSON.stringify([row, columns.get(col)]) + '\n');
+        if (tag === 95) {
+          batch.push(JSON.stringify([row, columns.get(col)]) + '\n');
+          if (batch.length >= 1024) flush();
+        }
         return 0;
       },
       error(message) { diagnostic = message; },
@@ -24,6 +33,7 @@ async function main() {
     const status = module.ccall('parse_dataset', 'number', ['number', 'number', 'number', 'number', 'string'],
       [/\.(?:xpt|v8xpt)$/i.test(file) ? 1 : 0, 1, 0, 0, encoding]);
     if (status) throw new Error(diagnostic || String(status));
+    flush();
   } finally {
     fs.closeSync(fd);
   }

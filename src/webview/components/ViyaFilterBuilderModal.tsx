@@ -66,9 +66,8 @@ function serializeRuleToSas(
     return `(${parts.join(` ${node.conjunction.toLowerCase()} `)})`;
   }
 
-  const col = node.column;
-  const meta = varMap.get(col);
-  const isChar = !meta || meta.rawType === 'character' || meta.type === 'string';
+  const col = sasColumnName(node.column);
+  const meta = varMap.get(node.column);
   const op = node.operator;
 
   if (op === 'missing') {
@@ -83,28 +82,10 @@ function serializeRuleToSas(
     return '';
   }
 
-  const formatScalar = (v: string) => {
-    const trimmed = v.trim();
-    if (!isChar && /^\.(?:_|[a-z])?$/i.test(trimmed)) return trimmed.toUpperCase();
-    if (!isChar && /^-?\d+(\.\d+)?$/.test(trimmed)) {
-      return trimmed;
-    }
-    if (
-      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-      (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
-      /^['"].*['"](d|dt|t)$/i.test(trimmed)
-    ) {
-      return trimmed;
-    }
-    return `"${trimmed.replace(/"/g, '""')}"`;
-  };
+  const formatScalar = (v: string) => sasFilterValue(v, meta?.type, true);
 
   if (op === 'in' || op === 'not in') {
-    const tokens = rawVal
-      .split(/[,\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map(formatScalar);
+    const tokens = sasFilterList(rawVal).map(formatScalar);
     if (tokens.length === 0) {
       return '';
     }
@@ -397,3 +378,4 @@ export const ViyaFilterBuilderModal: React.FC<ViyaFilterBuilderModalProps> = ({
     </div>
   );
 };
+import { sasColumnName, sasFilterList, sasFilterValue } from '../cellFilter';

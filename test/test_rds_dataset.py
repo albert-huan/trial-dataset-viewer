@@ -70,7 +70,7 @@ class RdsDatasetTests(unittest.TestCase):
             })
             handle_rpc({"method": "close", "params": {"sessionId": "rds-rpc-test"}})
         self.assertEqual(metadata["fileType"], "rds")
-        self.assertEqual(page["rows"], [{"USUBJID": "01-001", "AVAL": "12.5"}])
+        self.assertEqual(page["rows"], [{"USUBJID": "01-001", "AVAL": "12.5", "__rowNum__": 1}])
         commands = [call.args[0] for call in popen.call_args_list]
         self.assertTrue(any(
             command[0] == "Rscript-test"
@@ -102,7 +102,9 @@ class RdsDatasetTests(unittest.TestCase):
         ]
         self.assertIn(expected_command, [call.args[0] for call in popen.call_args_list])
         page = session.query_rows(1, 1)
-        self.assertEqual(page["rows"], [{"USUBJID": "01-002", "AVAL": None}])
+        expected_rows = [{"USUBJID": "01-002", "AVAL": None, "__rowNum__": 2}]
+        self.assertEqual(page["rows"], expected_rows)
+        self.assertEqual(session.query_rows(1, 1, ["unknown_column"])["rows"], expected_rows)
         self.assertEqual(page["totalFilteredRows"], 2)
 
     def test_rejects_invalid_worker_protocol(self):

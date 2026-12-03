@@ -3,14 +3,56 @@ from tempfile import TemporaryDirectory
 import csv
 import shutil
 import unittest
+from unittest.mock import patch
+
+import pandas as pd
+import duckdb
+import pyreadstat
 
 from python.sas_worker import DatasetSession, handle_rpc, sessions
+from python.session_common import connect_viewer
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "upstream"
 
 
 class SasWorkerTests(unittest.TestCase):
+    def test_viewer_connection_locks_external_access(self):
+        with connect_viewer() as conn:
+            self.assertEqual(conn.execute("SELECT current_setting('enable_external_access')").fetchone(), (False,))
+            self.assertEqual(conn.execute("SELECT current_setting('lock_configuration')").fetchone(), (True,))
+
+    def test_single_xpt_read_preserves_temporal_raw_values_and_lean_export(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "temporal.xpt"
+            source = pd.DataFrame({"D": [-1.9, None], "T": [-1.9, 86400.25], "DT": [1.1234567, None], "N": [1.0, None]})
+            pyreadstat.write_xport(source, str(path), variable_format={"D": "DATE9.", "T": "TIME12.3", "DT": "DATETIME24.3"})
+            with patch.object(pyreadstat, "read_xport", wraps=pyreadstat.read_xport) as read:
+                session = DatasetSession(str(path), auto_detect_catalog=False)
+                self.addCleanup(session.close)
+                read.assert_called_once()
+            result = session.query_rows(0, 2)
+            self.assertEqual(result["rows"][0]["D"], "1959-12-31")
+            self.assertEqual(result["rows"][0]["T"], "23:59:58.100000")
+            self.assertEqual(result["rows"][0]["DT"], "1960-01-01 00:00:01.123457")
+            self.assertEqual(result["rows"][1]["T"], "00:00:00.250000")
+            self.assertIsNone(result["rows"][1]["D"])
+            self.assertAlmostEqual(result["rawRows"][0]["D"], -1.9)
+            target = Path(directory) / "clean.csv"
+            session.export_data(str(target), "csv")
+            with target.open(newline="", encoding="utf-8") as exported:
+                self.assertEqual(next(csv.reader(exported)), ["D", "T", "DT", "N"])
+
+    def test_rejects_unknown_profile_column_and_empty_export_projection(self):
+        session = DatasetSession.__new__(DatasetSession)
+        session.metadata = {"variables": [{"name": "AVAL", "rawType": "numeric"}]}
+        with self.assertRaisesRegex(ValueError, "Unknown column"):
+            session.profile_column("unknown")
+        for columns in ([], ["unknown"]):
+            with self.subTest(columns=columns):
+                with self.assertRaisesRegex(ValueError, "at least one valid column"):
+                    session.export_data("unused.csv", "csv", columns=columns)
+
     def test_all_sas_missing_codes_round_trip(self):
         scanner = FIXTURES.parents[2] / 'dist' / 'readstat' / 'scan-missing.cjs'
         if not scanner.is_file() or not shutil.which('node'):
@@ -50,7 +92,8 @@ class SasWorkerTests(unittest.TestCase):
             with open(csv_path, newline='', encoding='utf-8') as source:
                 self.assertEqual([row['value__sas_missing'] for row in csv.DictReader(source)][:28], expected)
             session.export_data(parquet_path, 'parquet', columns=['value'])
-            result = session.conn.execute('SELECT value__sas_missing FROM read_parquet(?)', [parquet_path]).fetchall()
+            with duckdb.connect() as verifier:
+                result = verifier.execute('SELECT value__sas_missing FROM read_parquet(?)', [parquet_path]).fetchall()
             self.assertEqual([row[0] for row in result], expected + [None, None])
             ordered_path = str(Path(directory) / 'ordered.csv')
             session.export_data(ordered_path, 'csv', columns=['id', 'value'], order_by=desc, nulls_first_asc=False)

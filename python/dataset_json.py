@@ -9,11 +9,15 @@ import pickle
 import re
 import tempfile
 import time
+from contextlib import ExitStack
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
-import duckdb
+try:
+    from .session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident
+except ImportError:
+    from session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident
 
 
 def _reject_constant(value: str):
@@ -27,7 +31,6 @@ _SUPPORTED_DATA_TYPES = {
     "date", "datetime", "time", "URI",
 }
 _NUMERIC_TYPES = {"integer", "decimal", "float", "double"}
-_ROW_ID = "__trial_dataset_workbench_row_id__"
 _DATETIME = re.compile(
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?$"
@@ -96,7 +99,7 @@ class _JsonStreamReader:
                 if not self._fill():
                     raise ValueError(f"Invalid or truncated Dataset-JSON: {exc.msg}.") from exc
 
-    def read_root(self, on_row):
+    def read_root(self, on_row, on_rows_start):
         self._expect("{")
         root = {}
         if self._peek() == "}":
@@ -114,6 +117,7 @@ class _JsonStreamReader:
             if key == "rows":
                 self._saw_rows = True
                 self._expect("[")
+                on_rows_start(root)
                 if self._peek() != "]":
                     row_index = 0
                     while True:
@@ -194,6 +198,13 @@ def _validate_header(header: dict):
     if isinstance(records, bool) or not isinstance(records, int) or records < 0:
         raise ValueError("Dataset-JSON property 'records' must be a non-negative integer.")
     columns = header.get("columns")
+    _validate_columns(columns)
+    if not columns and records:
+        raise ValueError("Dataset-JSON declares records but has no columns.")
+    return columns, records
+
+
+def _validate_columns(columns):
     if not isinstance(columns, list):
         raise ValueError("Dataset-JSON property 'columns' must be an array.")
 
@@ -243,11 +254,6 @@ def _validate_header(header: dict):
             raise ValueError(f"{where}.targetDataType 'decimal' is supported only with dataType 'decimal'.")
         if target_type == "integer" and data_type not in {"date", "datetime", "time"}:
             raise ValueError(f"{where}.targetDataType 'integer' is supported only for date/time columns.")
-
-    if len(columns) == 0 and records:
-        raise ValueError("Dataset-JSON declares records but has no columns.")
-    return columns, records
-
 
 def _valid_datetime(value) -> bool:
     if not isinstance(value, str) or not _DATETIME.fullmatch(value):
@@ -332,11 +338,11 @@ def _metadata_variable(index, column):
 
 
 class DatasetJsonSession:
-    """Spool source rows to disk, then batch-load a queryable read-only table."""
+    """Batch-load rows, using a temporary spool only when columns follow rows."""
 
     def __init__(self, file_path: str):
         self.file_path = file_path
-        self.conn = duckdb.connect(":memory:")
+        self.conn = connect_viewer()
         self.raw_df = None
         self.encoding = "UTF-8"
         self.auto_detect_catalog = False
@@ -353,38 +359,59 @@ class DatasetJsonSession:
     def _load(self):
         stat = os.stat(self.file_path)
         ndjson = Path(self.file_path).suffix.lower() == ".ndjson"
-        row_count = 0
-        with tempfile.TemporaryFile(mode="w+b") as spool:
-            if ndjson:
-                header, row_count = self._read_ndjson(spool)
-            else:
-                header, row_count = self._read_json(spool)
+        with ExitStack() as stack:
+            spool = None
+            loaded_columns = None
+            batch = []
+            row_count = 0
 
+            def create_table(columns):
+                nonlocal loaded_columns
+                loaded_columns = columns
+                col_sql = ", ".join(f"{_quote_ident(c['name'])} VARCHAR" for c in columns)
+                schema = f"{_quote_ident(_ROW_ID)} BIGINT" + (f", {col_sql}" if col_sql else "")
+                self.conn.execute(f"CREATE TABLE current_dataset ({schema})")
+
+            def start_rows(header):
+                if "columns" in header:
+                    _validate_columns(header["columns"])
+                    create_table(header["columns"])
+
+            def insert_row(row, index):
+                batch.append([index, *_validate_row(row, loaded_columns, index)])
+                if len(batch) >= 500:
+                    self._insert_batch(batch)
+                    batch.clear()
+
+            def accept_row(row, index):
+                nonlocal spool, row_count
+                if loaded_columns is None:
+                    if spool is None:
+                        spool = stack.enter_context(tempfile.TemporaryFile(mode="w+b"))
+                    pickle.dump(row, spool, protocol=pickle.HIGHEST_PROTOCOL)
+                else:
+                    insert_row(row, index)
+                row_count += 1
+
+            if ndjson:
+                header = self._read_ndjson(accept_row, start_rows)
+            else:
+                with open(self.file_path, "r", encoding="utf-8-sig", newline="") as source:
+                    header = _JsonStreamReader(source).read_root(accept_row, start_rows)
             columns, declared_records = _validate_header(header)
             if declared_records != row_count:
                 raise ValueError(
                     f"Dataset-JSON records declares {declared_records}, but {row_count} rows were read."
                 )
 
-            var_meta = [_metadata_variable(i, c) for i, c in enumerate(columns)]
-            col_sql = ", ".join(f"{_quote_ident(c['name'])} VARCHAR" for c in columns)
-            schema = f"{_quote_ident(_ROW_ID)} BIGINT" + (f", {col_sql}" if col_sql else "")
-            self.conn.execute(f"CREATE TABLE current_dataset ({schema})")
-            spool.seek(0)
-            batch = []
-            row_index = 0
-            while True:
-                try:
-                    row = pickle.load(spool)
-                except EOFError:
-                    break
-                batch.append([row_index, *_validate_row(row, columns, row_index)])
-                row_index += 1
-                if len(batch) >= 500:
-                    self._insert_batch(columns, batch)
-                    batch.clear()
+            if loaded_columns is None:
+                create_table(columns)
+            if spool is not None:
+                spool.seek(0)
+                for index in range(row_count):
+                    insert_row(pickle.load(spool), index)
             if batch:
-                self._insert_batch(columns, batch)
+                self._insert_batch(batch)
 
         return {
             "browseOnly": True,
@@ -399,28 +426,17 @@ class DatasetJsonSession:
             "compression": "none",
             "fileSizeBytes": stat.st_size,
             "engineName": "CDISC Dataset-JSON v1.1",
-            "variables": var_meta,
+            "variables": [_metadata_variable(i, c) for i, c in enumerate(columns)],
             "datasetJsonMetadata": {k: v for k, v in header.items() if k != "rows"},
             "missingValueDisplay": "",
         }
 
-    def _insert_batch(self, columns, batch):
-        placeholders = ", ".join("?" for _ in range(len(columns) + 1))
-        self.conn.executemany(f"INSERT INTO current_dataset VALUES ({placeholders})", batch)
+    def _insert_batch(self, batch):
+        vectors = [list(values) for values in zip(*batch)]
+        sql = ', '.join(['unnest(?::BIGINT[])', *['unnest(?::VARCHAR[])'] * (len(vectors) - 1)])
+        self.conn.execute(f"INSERT INTO current_dataset SELECT {sql}", vectors)
 
-    def _read_json(self, spool):
-        rows_read = 0
-
-        def save_row(row, _index):
-            nonlocal rows_read
-            pickle.dump(row, spool, protocol=pickle.HIGHEST_PROTOCOL)
-            rows_read += 1
-
-        with open(self.file_path, "r", encoding="utf-8-sig", newline="") as source:
-            header = _JsonStreamReader(source).read_root(save_row)
-        return header, rows_read
-
-    def _read_ndjson(self, spool):
+    def _read_ndjson(self, on_row, on_rows_start):
         with open(self.file_path, "r", encoding="utf-8-sig", newline="") as source:
             first = source.readline()
             if not first:
@@ -433,8 +449,8 @@ class DatasetJsonSession:
                 raise ValueError("Dataset-NDJSON line 1 must be a metadata object.")
             if "rows" in header:
                 raise ValueError("Dataset-NDJSON metadata line must not contain the Dataset-JSON 'rows' array.")
-            _check_version(header)
-            rows_read = 0
+            _validate_header(header)
+            on_rows_start(header)
             for line_number, line in enumerate(source, start=2):
                 if not line.strip():
                     raise ValueError(f"Dataset-NDJSON line {line_number} is blank; rows cannot be skipped.")
@@ -442,9 +458,8 @@ class DatasetJsonSession:
                     row = json.loads(line, parse_float=Decimal, parse_constant=_reject_constant)
                 except Exception as exc:
                     raise ValueError(f"Dataset-NDJSON line {line_number} could not be parsed: {exc}") from exc
-                pickle.dump(row, spool, protocol=pickle.HIGHEST_PROTOCOL)
-                rows_read += 1
-        return header, rows_read
+                on_row(row, line_number - 2)
+        return header
 
     def query_rows(self, offset, limit, columns=None, where_sql=None, order_by=None, **_kwargs):
         if where_sql and where_sql.strip() or order_by:
@@ -476,7 +491,3 @@ class DatasetJsonSession:
             self.conn.close()
         except Exception:
             pass
-
-
-def _quote_ident(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'

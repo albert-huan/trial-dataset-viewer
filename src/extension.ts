@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { PyDuckDaemonClient } from './engines/PyDuckDaemonClient';
 import { SasEditorProvider } from './editor/SasEditorProvider';
+import { buildLoadSnippet, loadSnippetOptions } from './editor/loadSnippet';
 
 export function activate(context: vscode.ExtensionContext): void {
   const daemon = new PyDuckDaemonClient(context.extensionPath);
@@ -54,12 +55,14 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showInformationMessage('当前没有活动的 Trial Dataset Viewer 窗口。');
         return;
       }
-      const meta = await daemon.reloadDataset(active.document.sessionId);
-      active.metadata = meta;
-      void active.panel.webview.postMessage({
-        type: 'DATASET_RELOADED',
-        payload: { metadata: meta },
-      });
+      try {
+        if (!daemon.hasOpenSession(active.document.sessionId)) throw new Error('当前数据集未加载，请重新打开后再试。');
+        const meta = await daemon.reloadDataset(active.document.sessionId);
+        active.metadata = meta;
+        void active.panel.webview.postMessage({ type: 'DATASET_RELOADED', payload: { metadata: meta } });
+      } catch (error) {
+        void vscode.window.showErrorMessage(`重新加载失败：${error instanceof Error ? error.message : String(error)}`);
+      }
     }),
 
     vscode.commands.registerCommand('sasdatasetsViewer.exportCsv', async () => {
@@ -87,14 +90,10 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!active) {
         return;
       }
-      const picked = await vscode.window.showOpenDialog({
-        title: '选择 SAS Format Catalog 或 CNTLOUT CSV',
-        canSelectMany: false,
-        filters: { 'SAS Format Catalog': ['sas7bcat', 'SAS7BCAT'], 'CNTLOUT CSV': ['csv'] },
-      });
-      if (picked && picked[0]) {
-        const catRes = await daemon.attachCatalog(active.document.sessionId, picked[0].fsPath);
-        void active.panel.webview.postMessage({ type: 'CATALOG_ATTACHED', payload: catRes });
+      try {
+        await provider.attachCatalog(active);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`挂载格式目录失败：${error instanceof Error ? error.message : String(error)}`);
       }
     }),
 
@@ -103,32 +102,13 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!active) {
         return;
       }
-      const isRds = /\.rds$/i.test(active.document.uri.fsPath);
+      const filePath = active.document.uri.fsPath;
       const pick = await vscode.window.showQuickPick(
-        isRds
-          ? [{ label: 'R (base::readRDS)', lang: 'r' as const }]
-          : [
-              { label: 'R (haven::read_sas / read_xpt)', lang: 'r' as const },
-              { label: 'Python (pyreadstat)', lang: 'python' as const },
-            ],
+        loadSnippetOptions(filePath),
         { placeHolder: '选择要复制的数据集读取代码语言' }
       );
       if (pick) {
-        const p = active.document.uri.fsPath.replace(/\\/g, '/');
-        const isXpt = /\.(xpt|v8xpt)$/i.test(p);
-        const ds = (active.metadata?.datasetName || 'df').toLowerCase();
-        const code =
-          pick.lang === 'r'
-            ? isRds
-              ? `${ds} <- readRDS("${p}")`
-              : isXpt
-              ? `library(haven)\n${ds} <- read_xpt("${p}")`
-              : `library(haven)\n${ds} <- read_sas("${p}")`
-            : isRds
-              ? ''
-              : isXpt
-              ? `import pyreadstat\n${ds}, meta = pyreadstat.read_xport("${p}")`
-              : `import pyreadstat\n${ds}, meta = pyreadstat.read_sas7bdat("${p}")`;
+        const code = buildLoadSnippet(filePath, active.metadata?.datasetName, pick.lang);
         if (code) {
           await vscode.env.clipboard.writeText(code);
           vscode.window.showInformationMessage('读取代码已复制至剪贴板。');

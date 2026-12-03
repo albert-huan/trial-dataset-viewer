@@ -15,15 +15,18 @@ import {
 interface PendingRequest {
   resolve: (val: any) => void;
   reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
 }
 
 export class PyDuckDaemonClient implements vscode.Disposable {
   private wasmSessions = new Map<string, ReadStatWorkerClient>();
+  private pythonSessions = new Set<string>();
   private proc: ChildProcessWithoutNullStreams | null = null;
   private rl: readline.Interface | null = null;
   private nextId = 1;
   private pending = new Map<number, PendingRequest>();
   private startPromise: Promise<void> | null = null;
+  private disposed = false;
   private readonly outputChannel: vscode.OutputChannel;
 
   constructor(private readonly extensionPath: string) {
@@ -85,15 +88,15 @@ export class PyDuckDaemonClient implements vscode.Disposable {
   }
 
   private async ensureStarted(): Promise<void> {
-    if (this.proc && !this.proc.killed) {
-      return;
-    }
+    if (this.disposed) throw new Error('SAS 引擎已关闭');
     if (this.startPromise) {
       return this.startPromise;
     }
+    if (this.proc && !this.proc.killed) return;
 
     this.startPromise = (async () => {
       const pyBin = await this.resolvePythonExecutable();
+      if (this.disposed) throw new Error('SAS 引擎已关闭');
       const workerScript = path.join(this.extensionPath, 'python', 'sas_worker.py');
       this.outputChannel.appendLine(`[Engine] Starting worker with Python: ${pyBin}`);
 
@@ -121,6 +124,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
             return;
           }
           this.pending.delete(msg.id);
+          clearTimeout(req.timer);
           if (msg.error) {
             req.reject(new Error(msg.error.message || 'Unknown Python worker error'));
           } else {
@@ -135,17 +139,16 @@ export class PyDuckDaemonClient implements vscode.Disposable {
         this.outputChannel.appendLine(`[Worker stderr] ${chunk.toString('utf8').trimEnd()}`);
       });
 
-      child.on('exit', (code, signal) => {
-        this.outputChannel.appendLine(`[Engine] Worker exited (code=${code}, signal=${signal})`);
-        this.proc = null;
-        this.startPromise = null;
-        for (const [, p] of this.pending) {
-          p.reject(new Error(`SAS 解析守护进程意外退出 (code=${code})`));
-        }
-        this.pending.clear();
-      });
+      child.on('error', error => this.failWorker(child, new Error(`Python 守护进程启动或运行失败 (${pyBin})：${error.message}`)));
+      child.stdin.on('error', error => this.failWorker(child, error));
+      child.on('exit', (code, signal) => this.failWorker(child, new Error(`SAS 解析守护进程意外退出 (code=${code}, signal=${signal})`)));
 
-      await this.sendRpc('ping', {});
+      try {
+        await this.sendRpc('ping', {});
+      } catch (error) {
+        this.failWorker(child, error instanceof Error ? error : new Error(String(error)));
+        throw error;
+      }
     })();
 
     try {
@@ -155,11 +158,31 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     }
   }
 
+  private failWorker(child: ChildProcessWithoutNullStreams, error: Error): void {
+    if (this.proc !== child) return;
+    this.proc = null;
+    this.pythonSessions.clear();
+    this.rl?.close();
+    this.rl = null;
+    for (const request of this.pending.values()) {
+      clearTimeout(request.timer);
+      request.reject(error);
+    }
+    this.pending.clear();
+    if (!child.killed && child.exitCode === null && child.signalCode === null) child.kill();
+    if (!this.disposed) this.outputChannel.appendLine(`[Engine] ${error.message}`);
+  }
+
+  hasOpenSession(sessionId: string): boolean {
+    return this.wasmSessions.has(sessionId) || this.pythonSessions.has(sessionId);
+  }
+
   private async sendRpc<T>(method: string, params: Record<string, unknown>): Promise<T> {
     if (method !== 'ping') {
       await this.ensureStarted();
     }
-    if (!this.proc || !this.proc.stdin.writable) {
+    const child = this.proc;
+    if (!child || !child.stdin.writable) {
       throw new Error('SAS 引擎守护进程未就绪');
     }
 
@@ -167,12 +190,12 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     const payload = JSON.stringify({ id, method, params }) + '\n';
 
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.proc!.stdin.write(payload, 'utf8', (err) => {
-        if (err) {
-          this.pending.delete(id);
-          reject(err);
-        }
+      // Requests share a serial worker; leave headroom for large dataset I/O.
+      const timeoutMs = method === 'ping' ? 15_000 : 15 * 60_000;
+      const timer = setTimeout(() => this.failWorker(child, new Error(`Python 守护进程响应超时 (${method})`)), timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      child.stdin.write(payload, 'utf8', (err) => {
+        if (err) this.failWorker(child, err);
       });
     });
   }
@@ -199,7 +222,9 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     if (rds) {
       this.outputChannel.appendLine('[RDS] Using the configured Rscript worker and DuckDB adapter; SAS engine selection does not apply.');
     }
-    return this.sendRpc<SasDatasetMetadata>('open', {
+    if (!this.proc) await this.ensureStarted();
+    const child = this.proc;
+    const metadata = await this.sendRpc<SasDatasetMetadata>('open', {
       sessionId,
       filePath,
       encoding,
@@ -211,6 +236,8 @@ export class PyDuckDaemonClient implements vscode.Disposable {
           .trim(),
       } : {}),
     });
+    if (child === this.proc && child) this.pythonSessions.add(sessionId);
+    return metadata;
   }
 
   async reloadDataset(sessionId: string, encoding?: string): Promise<SasDatasetMetadata> {
@@ -287,7 +314,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
       await worker.dispose();
       return;
     }
-    if (!this.proc) {
+    if (!this.pythonSessions.delete(sessionId) || !this.proc) {
       return;
     }
     try {
@@ -302,12 +329,10 @@ export class PyDuckDaemonClient implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const worker of this.wasmSessions.values()) void worker.dispose();
     this.wasmSessions.clear();
-    this.rl?.close();
-    if (this.proc && !this.proc.killed) {
-      this.proc.kill();
-    }
+    if (this.proc) this.failWorker(this.proc, new Error('SAS 引擎已关闭'));
     this.outputChannel.dispose();
   }
 }

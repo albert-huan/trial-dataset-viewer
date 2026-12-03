@@ -1,4 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualBlocks } from './useVirtualBlocks';
+import { useCellSelection, type CellCoords } from './useCellSelection';
+import { StatusBar } from './components/StatusBar';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ColumnDistinctResult,
   ColumnProfileResult,
@@ -20,27 +23,18 @@ import { VariablesTabView } from './components/VariablesTabView';
 import { columnWindow } from './gridWindow';
 import { CanvasBody } from './components/CanvasBody';
 import { catalogLabel } from './catalog';
-import { cellFilter } from './cellFilter';
+import { cellFilter, sasColumnName } from './cellFilter';
+import { numericCellValue } from './numericCell';
 import { runCanvasProbe } from './canvasProbe';
 
 const ROW_HEIGHT = 26;
 const ROWNUM_COL_WIDTH = 62;
 
-interface BlockEntry {
-  rows: Record<string, unknown>[];
-  rawRows?: Record<string, unknown>[];
-  specialMissing?: Record<string, string>;
-}
-
-interface CellCoords {
-  rowIdx: number;
-  colIdx: number;
-}
-
 export const App: React.FC = () => {
   const saved = useMemo(() => vscode.getState() || {}, []);
 
   const [metadata, setMetadata] = useState<SasDatasetMetadata | null>(null);
+  const [initError, setInitError] = useState<{ message: string; cancelled?: boolean } | null>(null);
   const [canvasProbe, setCanvasProbe] = useState(false);
   const [pageSize, setPageSize] = useState<number>(500);
   const [activeTab, setActiveTab] = useState<'table' | 'variables'>(saved.activeTab || 'table');
@@ -65,10 +59,7 @@ export const App: React.FC = () => {
   const [showBuilderModal, setShowBuilderModal] = useState(false);
   const [showQuickFilter, setShowQuickFilter] = useState(false);
   const [orderBy, setOrderBy] = useState<SortSpec[]>(saved.orderBy || []);
-  const [queryError, setQueryError] = useState<string | null>(null);
-
-  // 分页虚拟块缓存 (blockIndex -> BlockEntry)
-  const [blocks, setBlocks] = useState<Record<number, BlockEntry>>({});
+  const { blocks, queryError, setQueryError, totalFilteredRows, setTotalFilteredRows, lastExecMs, fetchBlock, resetBlocks, acceptRows, acceptQueryError } = useVirtualBlocks();
   const firstBlockReady = Boolean(blocks[0]?.rows.length);
   useEffect(() => {
     const grid = gridContainerRef.current;
@@ -77,14 +68,14 @@ export const App: React.FC = () => {
     return runCanvasProbe(grid, canvas, result => vscode.postMessage({ type: 'CANVAS_PROBE',
       payload: { ...result, engine: metadata?.engineName ?? '', rows: metadata?.rowCount ?? 0 } }));
   }, [canvasProbe, firstBlockReady, metadata]);
-  const pendingBlocksRef = useRef<Set<number>>(new Set());
-  const queryVersionRef = useRef<number>(1);
-  const [totalFilteredRows, setTotalFilteredRows] = useState<number>(0);
-  const [lastExecMs, setLastExecMs] = useState<number>(0);
 
   // 虚拟滚动视口状态
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
-  const [scrollTop, setScrollTop] = useState<number>(0);
+  const scrollFrame = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+  }, []);
+  const [scrollTop, setScrollTop] = useState<number>(saved.scrollTop || 0);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(900);
   const [viewportHeight, setViewportHeight] = useState<number>(600);
@@ -164,51 +155,17 @@ export const App: React.FC = () => {
   ]);
 
   // 发起块分页请求
-  const fetchBlock = useCallback(
-    (
-      blockIdx: number,
-      cols: string[],
-      whereExpr: string,
-      sorts: SortSpec[],
-      pSize: number,
-      version: number
-    ) => {
-      if (pendingBlocksRef.current.has(blockIdx)) {
-        return;
-      }
-      pendingBlocksRef.current.add(blockIdx);
-      const reqId = `${version}:${blockIdx}`;
-      vscode.postMessage({
-        type: 'FETCH_ROWS',
-        payload: {
-          requestId: reqId,
-          offset: blockIdx * pSize,
-          limit: pSize,
-          columns: cols,
-          whereExpr,
-          orderBy: sorts,
-        },
-      });
-    },
-    []
-  );
-
-  // 重置块缓存并拉取首块或当前视口块
   const reloadBlocks = useCallback(
     (cols: string[], whereExpr: string, sorts: SortSpec[], pSize: number, keepScroll = false) => {
-      queryVersionRef.current += 1;
-      const ver = queryVersionRef.current;
-      pendingBlocksRef.current.clear();
-      setBlocks({});
-      setQueryError(null);
-      if (!keepScroll && gridContainerRef.current) {
-        gridContainerRef.current.scrollTop = 0;
+      resetBlocks();
+      if (!keepScroll) {
+        if (gridContainerRef.current) gridContainerRef.current.scrollTop = 0;
         setScrollTop(0);
       }
       const targetBlock = keepScroll ? Math.floor(scrollTop / (ROW_HEIGHT * pSize)) : 0;
-      fetchBlock(targetBlock, cols, whereExpr, sorts, pSize, ver);
+      fetchBlock(targetBlock, cols, whereExpr, sorts, pSize);
     },
-    [fetchBlock, scrollTop]
+    [fetchBlock, scrollTop, resetBlocks]
   );
 
   // 订阅来自 Extension Host 的消息
@@ -218,6 +175,7 @@ export const App: React.FC = () => {
       switch (msg.type) {
         case 'INIT_METADATA': {
           const { metadata: meta, config } = msg.payload;
+          setInitError(null);
           setMetadata(meta);
           setCanvasProbe(Boolean(config.canvasProbe));
           if (meta.browseOnly) {
@@ -266,18 +224,22 @@ export const App: React.FC = () => {
           }
           setColWidths(widths);
 
-          queryVersionRef.current += 1;
-          pendingBlocksRef.current.clear();
+          resetBlocks();
+          const restoredTop = Math.min(Math.max(0, saved.scrollTop || 0), Math.max(0, meta.rowCount - 1) * ROW_HEIGHT);
+          setScrollTop(restoredTop);
           fetchBlock(
-            0,
+            Math.floor(restoredTop / (ROW_HEIGHT * (config.pageSize || 500))),
             initSelected,
             meta.browseOnly ? '' : saved.appliedWhere || '',
             meta.browseOnly ? [] : saved.orderBy || [],
-            config.pageSize || 500,
-            queryVersionRef.current
+            config.pageSize || 500
           );
           break;
         }
+
+        case 'INIT_ERROR':
+          setInitError(msg.payload);
+          break;
 
         case 'DATASET_RELOADED': {
           const newMeta = msg.payload.metadata;
@@ -293,51 +255,12 @@ export const App: React.FC = () => {
           break;
         }
 
-        case 'ROWS_RESULT': {
-          const res = msg.payload;
-          const [verStr, blockStr] = res.requestId.split(':');
-          if (Number(verStr) !== queryVersionRef.current) {
-            return; // 丢弃过期的查询响应
-          }
-          const bIdx = Number(blockStr);
-          pendingBlocksRef.current.delete(bIdx);
-          setTotalFilteredRows(res.totalFilteredRows);
-          setLastExecMs(res.executionTimeMs);
-          setQueryError(null);
-
-          setBlocks((prev) => {
-            const next = {
-              ...prev,
-              [bIdx]: {
-                rows: res.rows,
-                rawRows: res.rawRows,
-                specialMissing: res.specialMissing,
-              },
-            };
-            // LRU 控制：最多保留距离当前视口最近的 20 个块 (10,000 行)
-            const keys = Object.keys(next).map(Number);
-            if (keys.length > 20) {
-              keys.sort((a, b) => Math.abs(a - bIdx) - Math.abs(b - bIdx));
-              for (const k of keys.slice(20)) {
-                delete next[k];
-              }
-            }
-            return next;
-          });
+        case 'ROWS_RESULT':
+          acceptRows(msg.payload);
           break;
-        }
-
-        case 'QUERY_ERROR': {
-          if (msg.payload.requestId &&
-            Number(msg.payload.requestId.split(':')[0]) !== queryVersionRef.current) return;
-          pendingBlocksRef.current.clear();
-          setQueryError(
-            msg.payload.transpiledSql
-              ? `${msg.payload.message}  [转译 SQL: ${msg.payload.transpiledSql}]`
-              : msg.payload.message
-          );
+        case 'QUERY_ERROR':
+          acceptQueryError(msg.payload);
           break;
-        }
 
         case 'DISTINCT_RESULT':
           if (msg.requestId === distinctRequest.current) setDistinctData(msg.payload);
@@ -372,6 +295,13 @@ export const App: React.FC = () => {
     vscode.postMessage({ type: 'READY' });
     return () => window.removeEventListener('message', handleMessage);
   }, []);
+
+  useLayoutEffect(() => {
+    const grid = gridContainerRef.current;
+    if (!grid) return;
+    grid.scrollTop = scrollTop;
+    if (grid.scrollTop !== scrollTop) setScrollTop(grid.scrollTop);
+  }, [Boolean(metadata), activeTab, totalFilteredRows]);
 
   useEffect(() => {
     const grid = gridContainerRef.current;
@@ -437,17 +367,22 @@ export const App: React.FC = () => {
   const pinnedCount = displayedVariables.filter((v) => pinnedColumns.includes(v.name)).length;
   const pinnedWidth = displayedVariables.slice(0, pinnedCount)
     .reduce((width, v) => width + (colWidths[v.name] ?? 130), ROWNUM_COL_WIDTH);
-  const windowedColumns = columnWindow(
+  const windowedColumns = useMemo(() => columnWindow(
     displayedVariables.slice(pinnedCount).map((v) => colWidths[v.name] ?? 130),
     scrollLeft, Math.max(0, viewportWidth - pinnedWidth)
-  );
-  const renderedColumns = [
+  ), [displayedVariables, colWidths, pinnedCount, pinnedWidth, scrollLeft, viewportWidth]);
+  const renderedColumns = useMemo(() => [
     ...displayedVariables.slice(0, pinnedCount).map((variable, index) => ({ variable, index, gap: 0 })),
     { variable: null, index: -1, gap: windowedColumns.before },
     ...displayedVariables.slice(pinnedCount + windowedColumns.first, pinnedCount + windowedColumns.end)
       .map((variable, index) => ({ variable, index: pinnedCount + windowedColumns.first + index, gap: 0 })),
     { variable: null, index: -2, gap: windowedColumns.after },
-  ].filter((column) => column.variable || column.gap > 0);
+  ].filter((column) => column.variable || column.gap > 0), [displayedVariables, pinnedCount, windowedColumns]);
+  const canvasColumns = useMemo(() => [{ index: -3, width: ROWNUM_COL_WIDTH, pinned: true },
+    ...renderedColumns.map(({ variable, index, gap }) => ({
+      index, width: variable ? colWidths[variable.name] ?? 130 : gap,
+      pinned: Boolean(variable && index < pinnedCount), gap: !variable,
+    }))], [renderedColumns, colWidths, pinnedCount]);
 
   // 根据虚拟滚动偏移自动拉取可视窗口与预取下一块
   const overscan = 16;
@@ -457,6 +392,10 @@ export const App: React.FC = () => {
     Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + overscan
   );
 
+  const recordBlock = rightDrawerOpen && rightDrawerMode === 'record' &&
+    activeRecordRowIdx !== null && activeRecordRowIdx >= 0 && activeRecordRowIdx < totalFilteredRows
+    ? Math.floor(activeRecordRowIdx / pageSize) : null;
+
   useEffect(() => {
     if (!metadata || displayedVariables.length === 0 || totalFilteredRows === 0 || queryError) {
       return;
@@ -464,15 +403,19 @@ export const App: React.FC = () => {
     const startBlock = Math.floor(startRow / pageSize);
     const endBlock = Math.floor(Math.max(0, endRow) / pageSize);
     const colsToFetch = selectedColumns;
+    if (recordBlock !== null && !blocks[recordBlock]) {
+      fetchBlock(recordBlock, colsToFetch, appliedWhere, orderBy, pageSize);
+    }
     for (let b = startBlock; b <= endBlock; b++) {
       if (!blocks[b]) {
-        fetchBlock(b, colsToFetch, appliedWhere, orderBy, pageSize, queryVersionRef.current);
+        fetchBlock(b, colsToFetch, appliedWhere, orderBy, pageSize);
       }
     }
   }, [
     metadata,
     startRow,
     endRow,
+    recordBlock,
     pageSize,
     blocks,
     appliedWhere,
@@ -503,73 +446,7 @@ export const App: React.FC = () => {
   );
 
   // 计算矩形框选区域与底部状态栏 Excel 风格实时汇总统计
-  const normSel = useMemo(() => {
-    if (!selStart || !selEnd) {
-      return null;
-    }
-    return {
-      r1: Math.min(selStart.rowIdx, selEnd.rowIdx),
-      r2: Math.max(selStart.rowIdx, selEnd.rowIdx),
-      c1: Math.min(selStart.colIdx, selEnd.colIdx),
-      c2: Math.max(selStart.colIdx, selEnd.colIdx),
-    };
-  }, [selStart, selEnd]);
-
-  const selectionAgg = useMemo(() => {
-    if (!normSel || displayedVariables.length === 0) {
-      return null;
-    }
-    const rowSpan = normSel.r2 - normSel.r1 + 1;
-    const colSpan = normSel.c2 - normSel.c1 + 1;
-    const totalCells = rowSpan * colSpan;
-    if (totalCells <= 1 && rowSpan === 1 && colSpan === 1) {
-      return null;
-    }
-
-    let loadedCount = 0;
-    let missingCount = 0;
-    let numCount = 0;
-    let sum = 0;
-    let min = Infinity;
-    let max = -Infinity;
-
-    if (totalCells > 5000) return { totalCells, loadedCount: 0, missingCount: 0, numCount: 0, sum: null, mean: null, min: null, max: null };
-    const maxScanRows = normSel.r2;
-    for (let r = normSel.r1; r <= maxScanRows; r++) {
-      const data = getRowData(r);
-      if (!data) {
-        continue;
-      }
-      for (let c = normSel.c1; c <= normSel.c2; c++) {
-        const colMeta = displayedVariables[c];
-        if (!colMeta) {
-          continue;
-        }
-        if (!Object.hasOwn(data.row, colMeta.name)) continue;
-        loadedCount++;
-        const v = data.row[colMeta.name];
-        if (v === null || v === undefined || v === '') {
-          missingCount++;
-        } else if (typeof v === 'number' && !Number.isNaN(v)) {
-          numCount++;
-          sum += v;
-          if (v < min) min = v;
-          if (v > max) max = v;
-        }
-      }
-    }
-
-    return {
-      totalCells,
-      loadedCount,
-      missingCount,
-      numCount,
-      sum: numCount > 0 ? Number(sum.toFixed(4)) : null,
-      mean: numCount > 0 ? Number((sum / numCount).toFixed(4)) : null,
-      min: numCount > 0 ? min : null,
-      max: numCount > 0 ? max : null,
-    };
-  }, [normSel, displayedVariables, getRowData]);
+  const { normSel, selectionAgg } = useCellSelection(selStart, selEnd, displayedVariables, getRowData);
 
   // 全局快捷键监听 (Alt+V 开关左侧变量清单 / Alt+L 切换临床表头 / Ctrl+C 复制 TSV)
   useEffect(() => {
@@ -608,7 +485,7 @@ export const App: React.FC = () => {
           lines.push(
             cols
               .map((c) => {
-                const val = d.row[c.name] ?? (c.rawType === 'numeric' ? d.rawRow?.[c.name] ?? '.' : '');
+                const val = d.row[c.name] ?? d.rawRow?.[c.name] ?? metadata?.missingValueDisplay ?? (c.rawType === 'numeric' ? '.' : '');
                 return val === null || val === undefined ? '' : String(val).replace(/\t|\r?\n/g, ' ');
               })
               .join('\t')
@@ -625,7 +502,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [normSel, displayedVariables, getRowData, selectionAgg, showToast]);
+  }, [normSel, displayedVariables, getRowData, selectionAgg, showToast, metadata?.missingValueDisplay]);
 
   // 应用筛选或排序变更
   const applyWhereAndSort = (nextWhere: string, nextOrder: SortSpec[]) => {
@@ -754,7 +631,7 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  const formatCellDisplay = (
+  const formatCellDisplay = useCallback((
     v: SasVariableMetadata,
     val: unknown,
     rawVal: unknown,
@@ -774,16 +651,29 @@ export const App: React.FC = () => {
       return String(rawVal);
     }
 
-    if (typeof val === 'number') {
+    if (valueMode === 'formatted') {
       // 解析如 8.2 格式的小数位数
       const decMatch = /\.(\d+)$/.exec(v.sasFormat);
-      if (decMatch && valueMode === 'formatted') {
+      const numeric = decMatch ? numericCellValue(val, v.type) : undefined;
+      if (decMatch && numeric !== undefined) {
         const digits = Math.min(8, parseInt(decMatch[1], 10));
-        return val.toFixed(digits);
+        return numeric.toFixed(digits);
       }
     }
     return String(val);
-  };
+  }, [metadata?.catalogFormats, metadata?.missingValueDisplay, valueMode]);
+
+  const readCanvasCell = useCallback((row: number, col: number) => {
+    const entry = getRowData(row);
+    if (col === -3) return { text: entry ? String(entry.row.__rowNum__ ?? row + 1) : '···', right: true };
+    const v = displayedVariables[col];
+    const tag = entry?.specialMissing?.[`${entry.inBlockIdx}:${v.name}`];
+    return {
+      text: entry ? formatCellDisplay(v, entry.row[v.name], entry.rawRow?.[v.name], tag) : '···',
+      missing: Boolean(tag), right: v.type === 'number',
+      selected: Boolean(normSel && row >= normSel.r1 && row <= normSel.r2 && col >= normSel.c1 && col <= normSel.c2),
+    };
+  }, [getRowData, displayedVariables, formatCellDisplay, normSel]);
 
   if (!metadata) {
     return (
@@ -798,8 +688,13 @@ export const App: React.FC = () => {
         }}
       >
         <div style={{ fontSize: 14, fontWeight: 600 }}>
-          正在加载数据集...
+          {initError ? initError.cancelled ? '已取消打开' : '数据集加载失败' : '正在加载数据集...'}
         </div>
+        {initError && <div role="alert" style={{ maxWidth: 520, textAlign: 'center' }}>{initError.message}</div>}
+        {initError && !initError.cancelled && <button className="sas-btn" onClick={() => {
+          setInitError(null);
+          vscode.postMessage({ type: 'READY' });
+        }}>重试</button>}
         {toast && <div style={{ color: '#f87171', maxWidth: 520, textAlign: 'center' }}>{toast}</div>}
       </div>
     );
@@ -823,23 +718,10 @@ export const App: React.FC = () => {
   const canvasFirst = Math.floor(scrollTop / ROW_HEIGHT);
   const canvasCount = Math.max(0, Math.min(totalFilteredRows - canvasFirst, Math.ceil(viewportHeight / ROW_HEIGHT) + 1));
   const canvas = totalFilteredRows > 0 && <CanvasBody
-    columns={[{ index: -3, width: ROWNUM_COL_WIDTH, pinned: true }, ...renderedColumns.map(({ variable, index, gap }) => ({
-      index, width: variable ? colWidths[variable.name] ?? 130 : gap,
-      pinned: Boolean(variable && pinnedColumns.includes(variable.name)), gap: !variable,
-    }))]}
+    columns={canvasColumns}
     width={viewportWidth} height={viewportHeight + ROW_HEIGHT} scrollLeft={scrollLeft}
     first={canvasFirst} count={canvasCount} rowHeight={ROW_HEIGHT}
-    cell={(row, col) => {
-      const entry = getRowData(row);
-      if (col === -3) return { text: entry ? String(entry.row.__rowNum__ ?? row + 1) : '···', right: true };
-      const v = displayedVariables[col];
-      const tag = entry?.specialMissing?.[`${entry.inBlockIdx}:${v.name}`];
-      return {
-        text: entry ? formatCellDisplay(v, entry.row[v.name], entry.rawRow?.[v.name], tag) : '···',
-        missing: Boolean(tag), right: v.type === 'number',
-        selected: Boolean(normSel && row >= normSel.r1 && row <= normSel.r2 && col >= normSel.c1 && col <= normSel.c2),
-      };
-    }}
+    cell={readCanvasCell}
     navigate={(row, col, action, event) => {
       if (action === 'double' && col === -3) {
         setActiveRecordRowIdx(row); setRightDrawerMode('record'); setRightDrawerOpen(true);
@@ -1043,7 +925,7 @@ export const App: React.FC = () => {
             {!metadata.fileType.startsWith('dataset-') && <button
               className="sas-btn"
               onClick={() => vscode.postMessage({ type: 'COPY_SNIPPET', payload: { lang: 'r' } })}
-              title="复制 R haven 读取代码"
+              title="复制 R 读取代码"
             >
               复制 R 代码
             </button>}
@@ -1052,7 +934,7 @@ export const App: React.FC = () => {
               onClick={() =>
                 vscode.postMessage({ type: 'COPY_SNIPPET', payload: { lang: 'python' } })
               }
-              title="复制 Python pyreadstat 读取代码"
+              title="复制 Python 读取代码"
             >
               复制 Py 代码
             </button>}
@@ -1151,9 +1033,15 @@ export const App: React.FC = () => {
           <div
             ref={gridContainerRef}
             className="sas-grid-container"
-            onScroll={(e) => {
-              setScrollTop(e.currentTarget.scrollTop);
-              setScrollLeft(e.currentTarget.scrollLeft);
+            onScroll={() => {
+              if (scrollFrame.current !== null) return;
+              scrollFrame.current = requestAnimationFrame(() => {
+                scrollFrame.current = null;
+                const grid = gridContainerRef.current;
+                if (!grid) return;
+                setScrollTop(grid.scrollTop);
+                setScrollLeft(grid.scrollLeft);
+              });
             }}
           >
             <table className="sas-grid-table" style={{ width: pinnedWidth + windowedColumns.total }}>
@@ -1176,7 +1064,7 @@ export const App: React.FC = () => {
                     if (!v) return <th key={index} className="sas-grid-gap" aria-hidden="true" />;
                     const isPinned = pinnedColumns.includes(v.name);
                     const isLastPinned =
-                      isPinned && pinnedColumns[pinnedColumns.length - 1] === v.name;
+                      isPinned && displayedVariables[pinnedCount - 1]?.name === v.name;
                     const sortIdx = orderBy.findIndex((o) => o.column === v.name);
                     const sortInfo = sortIdx >= 0 ? orderBy[sortIdx] : null;
                     const typeSym = v.type === 'string' ? 'A' : v.type === 'number' ? '#' : 'D';
@@ -1269,16 +1157,22 @@ export const App: React.FC = () => {
             activeVariable={activeVarMeta}
             columnProfile={columnProfile}
             onQuickFilterByValue={(colName, val, tag) => {
-              appendFilterClause(cellFilter(colName, val, tag && (tag === '.' ? '.' : `.${tag}`)));
+              const type = metadata.variables.find((v) => v.name === colName)?.type;
+              appendFilterClause(cellFilter(colName, val, tag && (tag === '.' ? '.' : `.${tag}`), false, type));
             }}
             variables={displayedVariables}
             activeRow={activeRecordEntry?.row || null}
             activeRawRow={activeRecordEntry?.rawRow || null}
+            recordStatus={recordBlock !== null && !activeRecordEntry
+              ? queryError ? '无法加载当前观测行。' : '正在加载当前观测行…'
+              : undefined}
+            canNavigatePrevious={activeRecordRowIdx !== null && activeRecordRowIdx > 0}
+            canNavigateNext={activeRecordRowIdx !== null && activeRecordRowIdx + 1 < totalFilteredRows}
             catalogFormats={metadata.catalogFormats}
             onNavigateRow={(delta) => {
               setActiveRecordRowIdx((prev) => {
-                const base = prev ?? 0;
-                return Math.min(totalFilteredRows - 1, Math.max(0, base + delta));
+                if (prev === null || totalFilteredRows <= 0) return null;
+                return Math.min(totalFilteredRows - 1, Math.max(0, prev + delta));
               });
             }}
           />
@@ -1286,92 +1180,8 @@ export const App: React.FC = () => {
       </div>
 
       {/* 底部状态栏：左侧数据集无锁状态与行列计数 + 右侧 Excel 风格框选区域即时汇总 */}
-      <footer className="sas-statusbar">
-        <div className="sas-status-left">
-          <span title="文件句柄已立即释放，外部 SAS / R 可随时重跑覆盖">🟢 无锁就绪</span>
-          <span>
-            📁 <strong>{metadata.datasetName}</strong>
-            {metadata.datasetLabel ? ` (${metadata.datasetLabel})` : ''}
-          </span>
-          <span>
-            观测:{' '}
-            <strong>
-              {totalFilteredRows.toLocaleString()}
-              {totalFilteredRows !== metadata.rowCount
-                ? ` / ${metadata.rowCount.toLocaleString()} (已筛选)`
-                : ''}
-            </strong>
-          </span>
-          <span>
-            列: <strong>{selectedColumns.length}/{metadata.columnCount}</strong>
-          </span>
-          <span style={{ opacity: 0.75 }}>{metadata.engineName}</span>
-          {metadata.datasetJsonMetadata && (
-            <span title={JSON.stringify(metadata.datasetJsonMetadata, null, 2)}>Dataset-JSON metadata ⓘ</span>
-          )}
-          <span style={{ opacity: 0.75 }}>{lastExecMs} ms</span>
-        </div>
-
-        {selectionAgg && (
-          <div className="sas-status-right" title="单击任意统计指标即可复制数值；按 Ctrl+C 可复制框选区域为 Excel TSV">
-            <span>框选: {selectionAgg.totalCells} 格</span>
-            {selectionAgg.loadedCount === selectionAgg.totalCells
-              ? <span>缺失: {selectionAgg.missingCount}</span>
-              : <span>{selectionAgg.totalCells > 5000 ? '超过 5,000 格，未汇总' : '选区尚未全部加载，未汇总'}</span>}
-            {selectionAgg.loadedCount === selectionAgg.totalCells && selectionAgg.numCount > 0 && (
-              <>
-                <span
-                  className="sas-agg-chip"
-                  onClick={() =>
-                    vscode.postMessage({
-                      type: 'COPY_TEXT',
-                      payload: { text: String(selectionAgg.numCount), label: `N = ${selectionAgg.numCount}` },
-                    })
-                  }
-                >
-                  N: {selectionAgg.numCount}
-                </span>
-                <span
-                  className="sas-agg-chip"
-                  onClick={() =>
-                    vscode.postMessage({
-                      type: 'COPY_TEXT',
-                      payload: { text: String(selectionAgg.sum), label: `Sum = ${selectionAgg.sum}` },
-                    })
-                  }
-                >
-                  求和: {selectionAgg.sum}
-                </span>
-                <span
-                  className="sas-agg-chip"
-                  onClick={() =>
-                    vscode.postMessage({
-                      type: 'COPY_TEXT',
-                      payload: { text: String(selectionAgg.mean), label: `Mean = ${selectionAgg.mean}` },
-                    })
-                  }
-                >
-                  均值: {selectionAgg.mean}
-                </span>
-                <span
-                  className="sas-agg-chip"
-                  onClick={() =>
-                    vscode.postMessage({
-                      type: 'COPY_TEXT',
-                      payload: {
-                        text: `${selectionAgg.min}, ${selectionAgg.max}`,
-                        label: `Min/Max = ${selectionAgg.min} ~ ${selectionAgg.max}`,
-                      },
-                    })
-                  }
-                >
-                  范围: [{selectionAgg.min}, {selectionAgg.max}]
-                </span>
-              </>
-            )}
-          </div>
-        )}
-      </footer>
+      <StatusBar metadata={metadata} totalFilteredRows={totalFilteredRows} selectedColumnCount={selectedColumns.length}
+        lastExecMs={lastExecMs} selectionAgg={selectionAgg} />
 
       {/* 列头漏斗快速筛选浮层 */}
       {funnelTarget && (
@@ -1404,7 +1214,8 @@ export const App: React.FC = () => {
             style={{ justifyContent: 'flex-start', border: 'none' }}
             onClick={() => {
               const { colName, value, missingCode } = contextMenu;
-              appendFilterClause(cellFilter(colName, value, missingCode));
+              const type = metadata.variables.find((v) => v.name === colName)?.type;
+              appendFilterClause(cellFilter(colName, value, missingCode, false, type));
               setContextMenu(null);
             }}
           >
@@ -1415,7 +1226,8 @@ export const App: React.FC = () => {
             style={{ justifyContent: 'flex-start', border: 'none' }}
             onClick={() => {
               const { colName, value, missingCode } = contextMenu;
-              appendFilterClause(cellFilter(colName, value, missingCode, true));
+              const type = metadata.variables.find((v) => v.name === colName)?.type;
+              appendFilterClause(cellFilter(colName, value, missingCode, true, type));
               setContextMenu(null);
             }}
           >
@@ -1427,7 +1239,7 @@ export const App: React.FC = () => {
                 className="sas-btn"
                 style={{ justifyContent: 'flex-start', border: 'none' }}
                 onClick={() => {
-                  appendFilterClause(`${contextMenu.colName} >= ${contextMenu.value}`);
+                  appendFilterClause(`${sasColumnName(contextMenu.colName)} >= ${contextMenu.value}`);
                   setContextMenu(null);
                 }}
               >
@@ -1437,7 +1249,7 @@ export const App: React.FC = () => {
                 className="sas-btn"
                 style={{ justifyContent: 'flex-start', border: 'none' }}
                 onClick={() => {
-                  appendFilterClause(`${contextMenu.colName} <= ${contextMenu.value}`);
+                  appendFilterClause(`${sasColumnName(contextMenu.colName)} <= ${contextMenu.value}`);
                   setContextMenu(null);
                 }}
               >

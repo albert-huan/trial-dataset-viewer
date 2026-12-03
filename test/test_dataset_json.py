@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from dataset_json import DatasetJsonSession
@@ -42,7 +43,7 @@ class DatasetJsonTests(unittest.TestCase):
             ["01-002", None, False, None],
         ]
         # Put rows before columns to verify parsing does not depend on property order.
-        doc["rows"] = rows
+        doc = {"rows": rows, **doc}
         path = self.write(".json", json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
         session = DatasetJsonSession(path)
         self.addCleanup(session.close)
@@ -54,6 +55,21 @@ class DatasetJsonTests(unittest.TestCase):
         self.assertEqual(session.metadata["variables"][1]["dataType"], "decimal")
         self.assertEqual(session.metadata["variables"][1]["itemOID"], "IT.AVAL")
         self.assertEqual(session.query_rows(1, 1)["rows"][0]["AVAL"], None)
+
+    def test_header_first_formats_batch_without_a_temporary_spool(self):
+        rows = [[f"SUBJECT-{i}", "1.230", True, None] for i in range(503)]
+        doc = header(len(rows))
+        paths = [
+            self.write(".json", json.dumps({**doc, "rows": rows})),
+            self.write(".ndjson", "\n".join(json.dumps(record) for record in [doc, *rows])),
+        ]
+        with patch("dataset_json.tempfile.TemporaryFile", side_effect=AssertionError("unexpected row spool")):
+            for path in paths:
+                session = DatasetJsonSession(path)
+                self.addCleanup(session.close)
+                page = session.query_rows(499, 4)["rows"]
+                self.assertEqual([row["__rowNum__"] for row in page], [500, 501, 502, 503])
+                self.assertEqual([row["AVAL"] for row in page], ["1.230"] * 4)
 
     def test_ndjson_header_then_rows(self):
         doc = header(2)

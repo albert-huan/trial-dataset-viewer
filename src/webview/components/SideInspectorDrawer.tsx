@@ -17,6 +17,9 @@ interface SideInspectorDrawerProps {
   variables: SasVariableMetadata[];
   activeRow: Record<string, unknown> | null;
   activeRawRow: Record<string, unknown> | null;
+  recordStatus?: string;
+  canNavigatePrevious: boolean;
+  canNavigateNext: boolean;
   catalogFormats?: FormatCatalogMap;
   onNavigateRow: (delta: -1 | 1) => void;
 }
@@ -31,6 +34,9 @@ export const SideInspectorDrawer: React.FC<SideInspectorDrawerProps> = ({
   variables,
   activeRow,
   activeRawRow,
+  recordStatus,
+  canNavigatePrevious,
+  canNavigateNext,
   catalogFormats,
   onNavigateRow,
 }) => {
@@ -221,8 +227,8 @@ export const SideInspectorDrawer: React.FC<SideInspectorDrawerProps> = ({
             </>
           )
         ) : !activeRow ? (
-          <div style={{ opacity: 0.65, paddingTop: 16 }}>
-            双击行号即可查看当前勾选变量及其原始值；在左侧变量清单中勾选更多变量可扩展此视图。
+          <div role="status" style={{ opacity: 0.65, paddingTop: 16 }}>
+            {recordStatus ?? '双击行号即可查看当前勾选变量及其原始值；在左侧变量清单中勾选更多变量可扩展此视图。'}
           </div>
         ) : (
           <div>
@@ -236,10 +242,10 @@ export const SideInspectorDrawer: React.FC<SideInspectorDrawerProps> = ({
             >
               <strong>观测行 #{String(activeRow.__rowNum__ ?? '')}</strong>
               <div style={{ display: 'flex', gap: 4 }}>
-                <button className="sas-mini-btn" onClick={() => onNavigateRow(-1)}>
+                <button className="sas-mini-btn" disabled={!canNavigatePrevious} onClick={() => onNavigateRow(-1)}>
                   ◀ 上一行
                 </button>
-                <button className="sas-mini-btn" onClick={() => onNavigateRow(1)}>
+                <button className="sas-mini-btn" disabled={!canNavigateNext} onClick={() => onNavigateRow(1)}>
                   下一行 ▶
                 </button>
               </div>

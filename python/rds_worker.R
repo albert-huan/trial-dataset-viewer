@@ -26,6 +26,19 @@ json_number <- function(value) {
   format(value, digits = 17, scientific = TRUE, trim = TRUE)
 }
 
+json_strings <- function(values) {
+  values <- enc2utf8(as.character(values))
+  # Keep the wire ASCII-only (including on Windows). Escape printable ASCII
+  # by vector, and preserve the existing Unicode/control-character path.
+  plain <- grepl("^[ -~]*$", values, useBytes = TRUE) & !grepl("[\r\n]", values, useBytes = TRUE)
+  result <- character(length(values))
+  escaped <- gsub('\\', '\\\\', values[plain], fixed = TRUE)
+  escaped <- gsub('"', '\\"', escaped, fixed = TRUE)
+  if (any(plain)) result[plain] <- paste0('"', escaped, '"')
+  result[!plain] <- vapply(values[!plain], json_string, character(1))
+  result
+}
+
 json_values <- function(column, indices, kind) {
   values <- column[indices]
   missing <- is.na(values)
@@ -46,7 +59,7 @@ json_values <- function(column, indices, kind) {
   } else if (kind == "integer") {
     result[valid] <- as.character(values[valid])
   } else if (kind == "logical") {
-    result[valid] <- vapply(values[valid], json_string, character(1))
+    result[valid] <- json_strings(values[valid])
   } else {
     if (kind == "factor") {
       values <- as.character(values)
@@ -55,7 +68,7 @@ json_values <- function(column, indices, kind) {
     } else if (kind == "datetime") {
       values <- format(values, "%Y-%m-%dT%H:%M:%OS6Z", tz = "UTC", usetz = FALSE)
     }
-    result[valid] <- vapply(values[valid], json_string, character(1))
+    result[valid] <- json_strings(values[valid])
   }
   result
 }

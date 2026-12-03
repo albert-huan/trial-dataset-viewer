@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { appendFile, writeFile } from 'node:fs/promises';
 import { PyDuckDaemonClient } from '../engines/PyDuckDaemonClient';
+import { buildLoadSnippet } from './loadSnippet';
 import { transpileSasWhereToSql } from '../engines/sasWhereTranspiler';
 import {
   ExtToWebviewMessage,
@@ -35,7 +36,7 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
   public static readonly viewType = 'sasdatasetsViewer.editor';
   public static readonly datasetJsonViewType = 'trialDatasetWorkbench.datasetJsonEditor';
   public static readonly rdsViewType = 'trialDatasetWorkbench.rdsEditor';
-  private activeSession: ActiveEditorSession | null = null;
+  private readonly sessions = new Set<ActiveEditorSession>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -43,7 +44,36 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
   ) {}
 
   public getActiveSession(): ActiveEditorSession | null {
-    return this.activeSession;
+    const sessions = [...this.sessions].reverse();
+    return sessions.find(({ panel }) => panel.active)
+      ?? sessions.find(({ panel }) => panel.visible)
+      ?? sessions[0]
+      ?? null;
+  }
+
+  public async attachCatalog(session: ActiveEditorSession, catalogPath?: string) {
+    if (!session.metadata || session.metadata.browseOnly) {
+      throw new Error('当前数据集尚未加载，或其格式/引擎不支持挂载 SAS 格式目录。');
+    }
+    if (!catalogPath) {
+      const picked = await vscode.window.showOpenDialog({
+        title: '选择 SAS Format Catalog 或 CNTLOUT CSV',
+        defaultUri: vscode.Uri.file(path.dirname(session.document.uri.fsPath)),
+        canSelectMany: false,
+        filters: { 'SAS Format Catalog': ['sas7bcat', 'SAS7BCAT'], 'CNTLOUT CSV': ['csv'] },
+      });
+      if (!picked?.[0]) return;
+      catalogPath = picked[0].fsPath;
+    }
+    const result = await this.daemon.attachCatalog(session.document.sessionId, catalogPath);
+    session.metadata = {
+      ...session.metadata,
+      detectedCatalogPath: result.catalogPath,
+      catalogFormats: result.catalogFormats,
+      catalogWarnings: result.catalogWarnings,
+    };
+    void session.panel.webview.postMessage({ type: 'CATALOG_ATTACHED', payload: result });
+    return result;
   }
 
   async openCustomDocument(
@@ -78,11 +108,12 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
       panel: webviewPanel,
       metadata: null,
     };
-    this.activeSession = sessionEntry;
+    this.sessions.add(sessionEntry);
 
     webviewPanel.onDidChangeViewState((e) => {
       if (e.webviewPanel.active) {
-        this.activeSession = sessionEntry;
+        this.sessions.delete(sessionEntry);
+        this.sessions.add(sessionEntry);
       }
     });
 
@@ -112,6 +143,7 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
     );
     let reloadTimer: NodeJS.Timeout | null = null;
     const triggerHotReload = () => {
+      if (!sessionEntry.metadata) return;
       if (reloadTimer) {
         clearTimeout(reloadTimer);
       }
@@ -137,10 +169,40 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
       if (reloadTimer) {
         clearTimeout(reloadTimer);
       }
-      if (this.activeSession === sessionEntry) {
-        this.activeSession = null;
-      }
+      this.sessions.delete(sessionEntry);
     });
+
+    let opening: Promise<SasDatasetMetadata | null> | undefined;
+    let cancelled = false;
+    let rdsApproved = false;
+    let disposed = false;
+    webviewPanel.onDidDispose(() => { disposed = true; });
+    const open = async () => {
+      if (!rdsApproved && /\.rds$/i.test(document.uri.fsPath)) {
+        const stat = await vscode.workspace.fs.stat(document.uri);
+        if (stat.size >= 256 * 1024 * 1024) {
+          const choice = await vscode.window.showWarningMessage(
+            `该 RDS 文件大小为 ${(stat.size / (1024 * 1024)).toFixed(0)} MB。R 会先将完整对象恢复到内存，随后扩展还会建立一份内存查询表；实际峰值占用可能远大于文件大小。仍要继续预览吗？`,
+            { modal: true }, '继续预览'
+          );
+          if (choice !== '继续预览') {
+            cancelled = true;
+            return null;
+          }
+        }
+        rdsApproved = true;
+      }
+      if (disposed) return null;
+      const autoDetectCat = vscode.workspace.getConfiguration('sasdatasetsViewer')
+        .get<boolean>('autoDetectFormatCatalog', true);
+      const meta = await this.daemon.openDataset(document.sessionId, document.uri.fsPath, undefined, autoDetectCat);
+      if (disposed) {
+        await this.daemon.closeSession(document.sessionId);
+        return null;
+      }
+      sessionEntry.metadata = meta;
+      return meta;
+    };
 
     webviewPanel.webview.onDidReceiveMessage(async (msg: WebviewToExtMessage) => {
       probeNote(msg.type);
@@ -153,34 +215,13 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
             break;
           }
           case 'READY': {
-            if (/\.rds$/i.test(document.uri.fsPath)) {
-              const stat = await vscode.workspace.fs.stat(document.uri);
-              const warningThreshold = 256 * 1024 * 1024;
-              if (stat.size >= warningThreshold) {
-                const choice = await vscode.window.showWarningMessage(
-                  `该 RDS 文件大小为 ${(stat.size / (1024 * 1024)).toFixed(0)} MB。R 会先将完整对象恢复到内存，随后扩展还会建立一份内存查询表；实际峰值占用可能远大于文件大小。仍要继续预览吗？`,
-                  { modal: true },
-                  '继续预览'
-                );
-                if (choice !== '继续预览') {
-                  postToWebview({
-                    type: 'STATUS_TOAST',
-                    payload: { message: '已取消打开大型 RDS 文件。', level: 'warn' },
-                  });
-                  break;
-                }
-              }
+            const cached = this.daemon.hasOpenSession(document.sessionId) ? sessionEntry.metadata : null;
+            const meta = cached ?? (cancelled ? null : await (opening ??= open().finally(() => { opening = undefined; })));
+            if (disposed) break;
+            if (!meta) {
+              postToWebview({ type: 'INIT_ERROR', payload: { message: '已取消打开大型 RDS 文件。', cancelled: true } });
+              break;
             }
-            const autoDetectCat = vscode.workspace
-              .getConfiguration('sasdatasetsViewer')
-              .get<boolean>('autoDetectFormatCatalog', true);
-            const meta = await this.daemon.openDataset(
-              document.sessionId,
-              document.uri.fsPath,
-              undefined,
-              autoDetectCat
-            );
-            sessionEntry.metadata = meta;
             probeNote(`metadata: ${meta.engineName}`);
             postToWebview({
               type: 'INIT_METADATA',
@@ -276,26 +317,8 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
           }
 
           case 'ATTACH_CATALOG': {
-            let catPath = msg.payload.catalogPath;
-            if (!catPath) {
-              const picked = await vscode.window.showOpenDialog({
-                title: '选择 SAS Format Catalog 或 CNTLOUT CSV',
-                defaultUri: vscode.Uri.file(path.dirname(document.uri.fsPath)),
-                canSelectMany: false,
-                filters: { 'SAS Format Catalog': ['sas7bcat', 'SAS7BCAT'], 'CNTLOUT CSV': ['csv'] },
-              });
-              if (!picked || picked.length === 0) {
-                return;
-              }
-              catPath = picked[0].fsPath;
-            }
-            const catRes = await this.daemon.attachCatalog(document.sessionId, catPath);
-            if (sessionEntry.metadata) {
-              sessionEntry.metadata.detectedCatalogPath = catRes.catalogPath;
-              sessionEntry.metadata.catalogFormats = catRes.catalogFormats;
-              sessionEntry.metadata.catalogWarnings = catRes.catalogWarnings;
-            }
-            postToWebview({ type: 'CATALOG_ATTACHED', payload: catRes });
+            const catRes = await this.attachCatalog(sessionEntry, msg.payload.catalogPath);
+            if (!catRes) break;
             const appliedCount = Object.values(catRes.catalogFormats).filter(format => format !== null).length;
             postToWebview({
               type: 'STATUS_TOAST',
@@ -347,25 +370,13 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
           }
 
           case 'COPY_SNIPPET': {
-            const p = document.uri.fsPath.replace(/\\/g, '/');
-            const isXpt = /\.(xpt|v8xpt)$/i.test(p);
-            const isRds = /\.rds$/i.test(p);
-            const dsName = (sessionEntry.metadata?.datasetName || 'df').toLowerCase();
-            const snippet =
-              msg.payload.lang === 'r'
-                ? isRds
-                  ? `${dsName} <- readRDS("${p}")`
-                  : isXpt
-                  ? `library(haven)\n${dsName} <- read_xpt("${p}")`
-                  : `library(haven)\n${dsName} <- read_sas("${p}")`
-                : isXpt
-                  ? `import pyreadstat\n${dsName}, meta = pyreadstat.read_xport("${p}")`
-                  : `import pyreadstat\n${dsName}, meta = pyreadstat.read_sas7bdat("${p}")`;
+            const snippet = buildLoadSnippet(document.uri.fsPath, sessionEntry.metadata?.datasetName, msg.payload.lang);
+            if (!snippet) throw new Error('当前数据集格式不支持复制该语言的读取代码。');
             await vscode.env.clipboard.writeText(snippet);
             postToWebview({
               type: 'STATUS_TOAST',
               payload: {
-                message: `已复制 ${msg.payload.lang === 'r' ? 'R (haven)' : 'Python (pyreadstat)'} 读取代码至剪贴板`,
+                message: `已复制 ${msg.payload.lang === 'r' ? 'R' : 'Python'} 读取代码至剪贴板`,
                 level: 'info',
               },
             });
@@ -396,6 +407,10 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
         }
       } catch (err: any) {
         const errMsg = err?.message || String(err);
+        if (msg.type === 'READY') {
+          if (!disposed) postToWebview({ type: 'INIT_ERROR', payload: { message: errMsg } });
+          return;
+        }
         postToWebview({
           type: 'STATUS_TOAST',
           payload: { message: errMsg, level: 'error' },

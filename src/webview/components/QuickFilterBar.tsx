@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { sasColumnName, sasFilterValue, sasString } from '../cellFilter';
 import {
   ColumnDistinctResult,
   SasVariableMetadata,
@@ -18,45 +19,6 @@ interface QuickFilterBarProps {
   distinctData: ColumnDistinctResult | null;
   onRequestDistinct: (columnName: string) => void;
   onApply: (expr: string) => void;
-}
-
-function quoteString(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
-const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-
-function formatSasTemporal(variable: SasVariableMetadata, value: string): string | null {
-  const trimmed = value.trim().replace(/^['"]|['"]$/g, '');
-  if (variable.type === 'date') {
-    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
-    if (iso) return `"${iso[3]}${MONTHS[Number(iso[2]) - 1]}${iso[1]}"d`;
-    if (/^\d{1,2}[A-Za-z]{3}\d{2,4}$/.test(trimmed)) return `"${trimmed}"d`;
-  }
-  if (variable.type === 'datetime') {
-    const iso = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(trimmed);
-    if (iso) return `"${iso[3]}${MONTHS[Number(iso[2]) - 1]}${iso[1]}:${iso[4]}:${iso[5]}:${iso[6] || '00'}"dt`;
-  }
-  if (variable.type === 'time') {
-    const time = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
-    if (time) return `"${time[1]}:${time[2]}:${time[3] || '00'}"t`;
-  }
-  return null;
-}
-
-function formatValue(variable: SasVariableMetadata, value: string): string {
-  const trimmed = value.trim();
-  const temporal = formatSasTemporal(variable, trimmed);
-  if (temporal) return temporal;
-  if (variable.rawType === 'numeric') {
-    if (/^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) {
-      return trimmed;
-    }
-    if (/^\.(?:_|[A-Z])?$/i.test(trimmed)) {
-      return trimmed.toUpperCase();
-    }
-  }
-  return quoteString(trimmed);
 }
 
 export const QuickFilterBar: React.FC<QuickFilterBarProps> = ({
@@ -95,18 +57,19 @@ export const QuickFilterBar: React.FC<QuickFilterBarProps> = ({
 
   const apply = () => {
     if (!variable) return;
+    const column = sasColumnName(variable.name);
     if (operator === 'missing' || operator === 'not_missing') {
-      onApply(`${operator === 'not_missing' ? '^' : ''}missing(${variable.name})`);
+      onApply(`${operator === 'not_missing' ? '^' : ''}missing(${column})`);
       return;
     }
     if (!value.trim()) return;
-    const scalar = formatValue(variable, value);
+    const scalar = sasFilterValue(value, variable.type, true);
     const expr =
       operator === 'contains'
-        ? `${variable.name} contains ${quoteString(value.trim())}`
+        ? `${column} contains ${sasString(value.trim())}`
         : operator === 'starts_with'
-          ? `${variable.name} like ${quoteString(`${value.trim()}%`)}`
-          : `${variable.name} ${operator === 'not_equals' ? '^=' : '='} ${scalar}`;
+          ? `${column} like ${sasString(`${value.trim()}%`)}`
+          : `${column} ${operator === 'not_equals' ? '^=' : '='} ${scalar}`;
     onApply(expr);
     setValue('');
   };

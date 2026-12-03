@@ -17,6 +17,7 @@ import csv
 import re
 import subprocess
 import shutil
+import tempfile
 from pathlib import Path
 from collections import OrderedDict
 
@@ -26,9 +27,11 @@ import pandas as pd
 try:
     from .dataset_json import DatasetJsonSession
     from .rds_dataset import RdsSession
+    from .session_common import ViewerSession, connect_viewer, quote_ident
 except ImportError:  # The worker is also launched directly as a script by VS Code.
     from dataset_json import DatasetJsonSession
     from rds_dataset import RdsSession
+    from session_common import ViewerSession, connect_viewer, quote_ident
 
 # Force UTF-8 line-buffered stdio on Windows & Linux
 if hasattr(sys.stdin, "reconfigure"):
@@ -79,8 +82,14 @@ def serialize_value(val):
     return val
 
 
-def quote_ident(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
+def sas_temporal_value(value, semantic_type):
+    if pd.isna(value):
+        return None
+    epoch = datetime.datetime(1960, 1, 1)
+    if semantic_type == 'date':
+        return (epoch + datetime.timedelta(days=int(value))).date()
+    instant = epoch + datetime.timedelta(seconds=float(value))
+    return instant.time() if semantic_type == 'time' else instant
 
 
 class DatasetSession:
@@ -88,7 +97,12 @@ class DatasetSession:
         self.file_path = file_path
         self.encoding = encoding if encoding and encoding != "auto" else None
         self.auto_detect_catalog = auto_detect_catalog
-        self.conn = duckdb.connect(":memory:")
+        self.export_directory = tempfile.TemporaryDirectory(prefix="trial-viewer-export-")
+        try:
+            self.conn = connect_viewer(Path(self.export_directory.name))
+        except Exception:
+            self.export_directory.cleanup()
+            raise
         self.metadata = {}
         self.raw_df = None
         self.filtered_counts = OrderedDict()
@@ -133,26 +147,15 @@ class DatasetSession:
 
         df_raw, meta = read_fn(self.file_path, **raw_kwargs)
 
-        # Also read formatted dates/datetimes for standard DuckDB SQL DATE/TIMESTAMP operations
-        fmt_kwargs = {"disable_datetime_conversion": False}
-        if supports_user_missing:
-            fmt_kwargs["user_missing"] = False
-        if self.encoding:
-            fmt_kwargs["encoding"] = self.encoding
-        formats = meta.original_variable_types or {}
-        raw_types = meta.readstat_variable_types or {}
-        temporal = any(infer_semantic_type('character' if raw_types.get(col) == 'string' else 'numeric',
-                     formats.get(col)) in ('date', 'datetime', 'time') for col in meta.column_names)
-        if temporal or any((meta.missing_user_values or {}).values()):
-            df_clean, _ = read_fn(self.file_path, **fmt_kwargs)
-        else:
-            df_clean = df_raw
         # At this exact point, pyreadstat has already closed all OS file handles (Zero-Lock!)
 
         self.special_missing_cells.clear()
         self.special_missing_counts.clear()
 
         variables = []
+        # Share unchanged buffers with raw mode; only replace converted columns.
+        df_clean = df_raw.copy(deep=False)
+        temporal_columns = {}
         for idx, col in enumerate(meta.column_names):
             label = (meta.column_names_to_labels or {}).get(col) or ""
             sas_fmt = (meta.original_variable_types or {}).get(col) or ""
@@ -172,6 +175,16 @@ class DatasetSession:
                         self.special_missing_cells[(int(r_idx), col)] = tag_val
                         counts[tag_val] = counts.get(tag_val, 0) + 1
                     self.special_missing_counts[col] = counts
+
+            if sem_type in ('date', 'datetime', 'time'):
+                source = df_raw[col].mask(mask) if tags else df_raw[col]
+                df_clean[col] = pd.Series(
+                    (sas_temporal_value(value, sem_type) for value in source),
+                    index=source.index, dtype=object,
+                )
+                temporal_columns[col] = {'date': 'DATE', 'datetime': 'TIMESTAMP', 'time': 'TIME'}[sem_type]
+            elif raw_kind == 'numeric' and tags:
+                df_clean[col] = pd.to_numeric(df_raw[col].mask(mask)).astype(float)
 
             variables.append({
                 "index": idx,
@@ -210,7 +223,12 @@ class DatasetSession:
 
         self.conn.execute("DROP TABLE IF EXISTS current_dataset;")
         self.conn.register("df_clean_view", df_clean)
-        self.conn.execute("CREATE TABLE current_dataset AS SELECT * FROM df_clean_view;")
+        projection = [quote_ident('__sas_row_id__')]
+        for col in meta.column_names:
+            ident = quote_ident(col)
+            sql_type = temporal_columns.get(col)
+            projection.append(f'CAST({ident} AS {sql_type}) AS {ident}' if sql_type else ident)
+        self.conn.execute(f"CREATE TABLE current_dataset AS SELECT {', '.join(projection)} FROM df_clean_view;")
         self.conn.unregister("df_clean_view")
 
         # Auto-detect formats.sas7bcat in same or parent directory
@@ -500,6 +518,8 @@ class DatasetSession:
     def profile_column(self, column_name: str, where_sql: str = None) -> dict:
         col_ident = quote_ident(column_name)
         var_meta = next((v for v in self.metadata["variables"] if v["name"] == column_name), None)
+        if var_meta is None:
+            raise ValueError(f"Unknown column: {column_name!r}")
         base_source = (
             f"(SELECT * FROM current_dataset WHERE {where_sql})"
             if where_sql and where_sql.strip()
@@ -616,19 +636,21 @@ class DatasetSession:
         nulls_first_asc: bool = True,
     ):
         all_var_names = [v["name"] for v in self.metadata["variables"]]
-        selected_cols = [c for c in (columns or all_var_names) if c in all_var_names]
+        selected_cols = all_var_names if columns is None else [c for c in columns if c in all_var_names]
+        if not selected_cols:
+            raise ValueError("Export requires at least one valid column.")
         projected = [quote_ident(c) for c in selected_cols]
         used_names = {name.casefold() for name in all_var_names}
         for variable in self.metadata['variables']:
             name = variable['name']
-            if name not in selected_cols or variable['rawType'] != 'numeric':
+            if name not in selected_cols or name not in self.special_missing_counts:
                 continue
             alias = f'{name}__sas_missing'
             while alias.casefold() in used_names:
                 alias += '_'
             used_names.add(alias.casefold())
             quoted_name = "'" + name.replace("'", "''") + "'"
-            code = f"sas_missing_code(__sas_row_id__, {quoted_name})" if name in self.special_missing_counts else "'.'"
+            code = f"sas_missing_code(__sas_row_id__, {quoted_name})"
             projected.append(f"CASE WHEN {quote_ident(name)} IS NULL THEN CASE WHEN {code} = '.' THEN '.' ELSE '.' || {code} END END AS {quote_ident(alias)}")
         select_expr = ", ".join(projected)
         base_source = (
@@ -638,15 +660,21 @@ class DatasetSession:
         )
         order_clause = self.order_clause(order_by, nulls_first_asc)
 
-        safe_target = target_path.replace("'", "''")
-        if fmt == "parquet":
+        formats = {"csv": "FORMAT CSV, HEADER TRUE", "parquet": "FORMAT PARQUET"}
+        if fmt not in formats:
+            raise ValueError(f"Unsupported export format: {fmt!r}")
+        target = Path(target_path).absolute()
+        with tempfile.TemporaryDirectory(dir=self.export_directory.name) as directory:
+            intermediate = Path(directory) / f"export.{fmt}"
             self.conn.execute(
-                f"COPY (SELECT {select_expr} FROM {base_source} {order_clause}) TO '{safe_target}' (FORMAT PARQUET);"
+                f"COPY (SELECT {select_expr} FROM {base_source} {order_clause}) TO ? ({formats[fmt]})",
+                [intermediate.as_posix()],
             )
-        else:
-            self.conn.execute(
-                f"COPY (SELECT {select_expr} FROM {base_source} {order_clause}) TO '{safe_target}' (FORMAT CSV, HEADER TRUE);"
-            )
+            # Stage on the destination filesystem, so failed copies cannot truncate an existing export.
+            with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+                staged = Path(staging) / "export"
+                shutil.copyfile(intermediate, staged)
+                staged.replace(target)
 
     def close(self):
         try:
@@ -654,12 +682,13 @@ class DatasetSession:
         except Exception:
             pass
         self.raw_df = None
+        self.export_directory.cleanup()
 
 
-sessions = {}
+sessions: dict[str, ViewerSession] = {}
 
 
-def create_session(file_path, encoding=None, auto_detect_catalog=True, rscript_path=""):
+def create_session(file_path, encoding=None, auto_detect_catalog=True, rscript_path="") -> ViewerSession:
     ext = os.path.splitext(file_path)[1].lower()
     if ext in (".json", ".ndjson"):
         return DatasetJsonSession(file_path)
@@ -733,6 +762,8 @@ def handle_rpc(req: dict):
         )
 
     if method == "attach_catalog":
+        if not isinstance(sess, DatasetSession):
+            raise ValueError("SAS format catalogs are supported only for SAS datasets.")
         return sess.attach_catalog(params["catalogPath"])
 
     if method == "export_data":

@@ -201,6 +201,7 @@ export type ExtToWebviewMessage =
       };
     }
   | { type: 'DATASET_RELOADED'; payload: { metadata: SasDatasetMetadata } }
+  | { type: 'INIT_ERROR'; payload: { message: string; cancelled?: boolean } }
   | { type: 'ROWS_RESULT'; payload: DataQueryResult }
   | {
       type: 'QUERY_ERROR';

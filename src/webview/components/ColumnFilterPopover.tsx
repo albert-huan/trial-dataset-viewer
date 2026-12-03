@@ -54,31 +54,20 @@ export const ColumnFilterPopover: React.FC<ColumnFilterPopoverProps> = ({
 
   const applyFilter = () => {
     const clauses: string[] = [];
-    const col = variable.name;
+    const col = sasColumnName(variable.name);
 
     // 1. 数值/日期范围输入
     if (minVal.trim()) {
-      const v = isNumericOrDate && /^-?\d+(\.\d+)?$/.test(minVal.trim())
-        ? minVal.trim()
-        : `'${minVal.trim().replace(/'/g, "''")}'`;
-      clauses.push(`${col} >= ${v}`);
+      clauses.push(`${col} >= ${sasFilterValue(minVal, variable.type, true)}`);
     }
     if (maxVal.trim()) {
-      const v = isNumericOrDate && /^-?\d+(\.\d+)?$/.test(maxVal.trim())
-        ? maxVal.trim()
-        : `'${maxVal.trim().replace(/'/g, "''")}'`;
-      clauses.push(`${col} <= ${v}`);
+      clauses.push(`${col} <= ${sasFilterValue(maxVal, variable.type, true)}`);
     }
 
     // 2. 勾选列表 + 缺失值
     const valueOrParts: string[] = [];
     if (checkedValues.size > 0) {
-      const formattedList = Array.from(checkedValues).map((val) => {
-        if (variable.rawType === 'numeric' && variable.type === 'number' && /^-?\d+(\.\d+)?$/.test(val)) {
-          return val;
-        }
-        return `'${val.replace(/'/g, "''")}'`;
-      });
+      const formattedList = Array.from(checkedValues, (val) => sasFilterValue(val, variable.type));
       if (formattedList.length === 1) {
         valueOrParts.push(`${col} = ${formattedList[0]}`);
       } else {
@@ -255,3 +244,4 @@ export const ColumnFilterPopover: React.FC<ColumnFilterPopoverProps> = ({
     </div>
   );
 };
+import { sasColumnName, sasFilterValue } from '../cellFilter';

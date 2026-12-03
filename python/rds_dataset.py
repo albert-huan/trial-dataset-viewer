@@ -9,12 +9,10 @@ import shutil
 import subprocess
 import time
 
-import duckdb
-
 try:
-    from .dataset_json import _quote_ident, _ROW_ID
+    from .session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident
 except ImportError:
-    from dataset_json import _quote_ident, _ROW_ID
+    from session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident
 
 
 class RdsSession:
@@ -25,7 +23,7 @@ class RdsSession:
         self.encoding = "UTF-8"
         self.auto_detect_catalog = False
         self.manual_catalog = None
-        self.conn = duckdb.connect(":memory:")
+        self.conn = connect_viewer()
         self.raw_df = None
         self.filtered_counts = {}
         self.special_missing_counts = {}
@@ -153,7 +151,7 @@ class RdsSession:
             raise ValueError("RDS 首版仅支持原序分页浏览。")
         started = time.perf_counter()
         all_columns = [v["name"] for v in self.metadata["variables"]]
-        selected = [c for c in (columns or all_columns) if c in all_columns]
+        selected = [c for c in (columns or all_columns) if c in all_columns] or all_columns
         projection = ", ".join([_quote_ident(_ROW_ID)] + [_quote_ident(c) for c in selected])
         offset = max(0, int(offset))
         limit = max(0, int(limit))
@@ -162,7 +160,7 @@ class RdsSession:
             [limit, offset],
         ).fetchall()
         rows = [
-            {name: value for name, value in zip(selected, row[1:])}
+            {**dict(zip(selected, row[1:])), "__rowNum__": int(row[0]) + 1}
             for row in fetched
         ]
         return {

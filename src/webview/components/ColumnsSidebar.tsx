@@ -199,20 +199,18 @@ export const ColumnsSidebar: React.FC<ColumnsSidebarProps> = ({
             <div
               key={v.name}
               className="sas-var-item"
-              onDoubleClick={() => {
-                if (!checked) {
-                  toggleOne(v.name);
-                }
-                onJumpToColumn(v.name);
-              }}
             >
               <input
                 type="checkbox"
                 checked={checked}
+                aria-label={`显示列 ${v.name}`}
                 onChange={() => toggleOne(v.name)}
                 style={{ marginTop: 2, cursor: 'pointer' }}
               />
-              <div className="sas-var-meta" onClick={() => toggleOne(v.name)}>
+              <div className="sas-var-meta" title="双击跳转到此列" onDoubleClick={() => {
+                if (!checked) toggleOne(v.name);
+                onJumpToColumn(v.name);
+              }}>
                 <div className="sas-var-name-row">
                   {renderTypeBadge(v.type)}
                   <span>{v.name}</span>
