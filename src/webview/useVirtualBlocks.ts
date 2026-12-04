@@ -49,6 +49,10 @@ export function useVirtualBlocks() {
     pendingBlocksRef.current.clear();
     setBlocks({});
     setQueryError(null);
+    vscode.postMessage({
+      type: 'CANCEL_PENDING',
+      payload: { queryVersion: queryVersionRef.current },
+    });
   }, []);
 
   const acceptRows = useCallback((res: DataQueryResult) => {

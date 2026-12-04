@@ -190,7 +190,8 @@ export type WebviewToExtMessage =
     }
   | { type: 'COPY_SNIPPET'; payload: { lang: 'r' | 'python' } }
   | { type: 'COPY_TEXT'; payload: { text: string; label?: string } }
-  | { type: 'RELOAD_DATASET' };
+  | { type: 'RELOAD_DATASET' }
+  | { type: 'CANCEL_PENDING'; payload: { queryVersion: number } };
 
 export type ExtToWebviewMessage =
   | {

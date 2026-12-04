@@ -180,6 +180,7 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
     let cancelled = false;
     let rdsApproved = false;
     let disposed = false;
+    let cancelledBeforeVersion = 0; // suppress ROWS_RESULT/QUERY_ERROR for requests older than this version
     webviewPanel.onDidDispose(() => { disposed = true; });
     const open = async () => {
       if (!rdsApproved && /\.rds$/i.test(document.uri.fsPath)) {
@@ -256,24 +257,35 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
                 orderBy: req.orderBy,
                 nullsFirstAsc,
               });
-              postToWebview({
-                type: 'ROWS_RESULT',
-                payload: {
-                  requestId: req.requestId,
-                  ...res,
-                  transpiledSqlWhere: whereSql || undefined,
-                },
-              });
+              const reqVersion = Number((req.requestId ?? '').split(':')[0]);
+              if (reqVersion >= cancelledBeforeVersion) {
+                postToWebview({
+                  type: 'ROWS_RESULT',
+                  payload: {
+                    requestId: req.requestId,
+                    ...res,
+                    transpiledSqlWhere: whereSql || undefined,
+                  },
+                });
+              }
             } catch (queryErr: any) {
-              postToWebview({
-                type: 'QUERY_ERROR',
-                payload: {
-                  requestId: req.requestId,
-                  message: queryErr?.message || String(queryErr),
-                  transpiledSql: whereSql || undefined,
-                },
-              });
+              const reqVersion = Number((req.requestId ?? '').split(':')[0]);
+              if (reqVersion >= cancelledBeforeVersion) {
+                postToWebview({
+                  type: 'QUERY_ERROR',
+                  payload: {
+                    requestId: req.requestId,
+                    message: queryErr?.message || String(queryErr),
+                    transpiledSql: whereSql || undefined,
+                  },
+                });
+              }
             }
+            break;
+          }
+
+          case 'CANCEL_PENDING': {
+            cancelledBeforeVersion = msg.payload.queryVersion;
             break;
           }
 
