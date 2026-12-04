@@ -29,6 +29,8 @@ jobs:
           git -C .wasm-tools/ReadStat checkout 104ba03a8da116eb8c094abc18bc2530b733eda9
       - run: npm ci
       - run: npm run typecheck
+      - name: Run unit tests
+        run: npx jest test/unit/ --no-coverage --testPathPattern="hotreload|virtualblocks|fixtureSmoke"
       - run: npm run build:wasm -- .wasm-tools/ReadStat
       - run: npm run build
       # Fixture-dependent suites run locally; clinical sample files are not in Git.
