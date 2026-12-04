@@ -5,6 +5,7 @@ import { appendFile, writeFile } from 'node:fs/promises';
 import { PyDuckDaemonClient } from '../engines/PyDuckDaemonClient';
 import { buildLoadSnippet } from './loadSnippet';
 import { transpileSasWhereToSql } from '../engines/sasWhereTranspiler';
+import { retryHotReload } from './hotReloadHelper';
 import {
   ExtToWebviewMessage,
   HeaderDisplayMode,
@@ -148,18 +149,20 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
         clearTimeout(reloadTimer);
       }
       reloadTimer = setTimeout(async () => {
-        try {
-          const updatedMeta = await this.daemon.reloadDataset(document.sessionId);
-          if (disposed) return;
-          sessionEntry.metadata = updatedMeta;
-          postToWebview({ type: 'DATASET_RELOADED', payload: { metadata: updatedMeta } });
-          postToWebview({
-            type: 'STATUS_TOAST',
-            payload: { message: '检测到磁盘文件更新，已无锁热重载最新数据', level: 'info' },
-          });
-        } catch {
-          // 若外部 SAS/R 仍在写盘过程中，静默等待下一次变更事件
-        }
+        if (disposed) return;
+        await retryHotReload(
+          async () => {
+            const updatedMeta = await this.daemon.reloadDataset(document.sessionId);
+            if (disposed) return;
+            sessionEntry.metadata = updatedMeta;
+            postToWebview({ type: 'DATASET_RELOADED', payload: { metadata: updatedMeta } });
+          },
+          (message, level) => {
+            if (!disposed) {
+              postToWebview({ type: 'STATUS_TOAST', payload: { message, level } });
+            }
+          }
+        );
       }, 450);
     };
     watcher.onDidChange(triggerHotReload);
