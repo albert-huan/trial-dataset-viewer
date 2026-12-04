@@ -2,6 +2,8 @@
 
 Trial Dataset Viewer 是一款用于 VS Code 的临床数据只读查看扩展，支持 SAS、XPORT、CDISC Dataset-JSON v1.1 和 R 数据框文件。除明确支持的操作外，扩展不会修改数据文件。
 
+**项目地址：**[https://github.com/albert-huan/trial-dataset-viewer](https://github.com/albert-huan/trial-dataset-viewer)
+
 ## 支持的数据格式
 
 | 格式 | 打开方式 | 支持范围 |
@@ -52,9 +54,12 @@ RDS 预览还需要本机安装 R。扩展会尝试探测 Windows 上的 R 安�
 
 ## 上游项目与致谢
 
-- [WizardMac/ReadStat](https://github.com/WizardMac/ReadStat)：统计数据格式解析库。本扩展将其编译为 WebAssembly，用于无需 Python 的原序浏览，并辅助识别特殊缺失码。
-- [Roche/pyreadstat](https://github.com/Roche/pyreadstat)：ReadStat 的 Python 封装，用于读取 SAS 数据、变量元数据和格式目录中的离散值标签。
-- [dylanmeysmans/duckdb-read-stat](https://github.com/dylanmeysmans/duckdb-read-stat)：统计数据文件接入 DuckDB 的开源扩展，也是本项目的架构参考。本扩展不直接依赖或加载它，而是通过 pyreadstat 读取数据，再交由 DuckDB 执行筛选、排序和统计。
+本项目的实现受益于以下开源工作，特此致谢：
+
+- [WizardMac/ReadStat](https://github.com/WizardMac/ReadStat)：成熟的统计数据格式解析库。本项目将其编译为 WebAssembly，使 SAS/XPORT 文件可在不依赖 Python 的情况下按原始顺序分页浏览，并保留特殊缺失码的识别能力。
+- [Roche/pyreadstat](https://github.com/Roche/pyreadstat)：ReadStat 的 Python 绑定。本项目借助其读取 SAS 数据、变量元数据及格式目录中的离散值标签，为默认分析模式提供稳定的数据入口。
+- [dylanmeysmans/duckdb-read-stat](https://github.com/dylanmeysmans/duckdb-read-stat)：将统计数据文件接入 DuckDB 的开源扩展，其设计思路为本项目的数据处理架构提供了有益参考。在本项目中，数据读取由 pyreadstat 承担，筛选、排序与统计等查询工作则交由 DuckDB 完成。
 
 **许可证：**[Apache 2.0](LICENSE)\
-**作者：**Albert.Huan
+**作者：**Albert.Huan\
+**项目地址：**[https://github.com/albert-huan/trial-dataset-viewer](https://github.com/albert-huan/trial-dataset-viewer)
