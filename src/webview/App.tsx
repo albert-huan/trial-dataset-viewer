@@ -61,7 +61,7 @@ export const App: React.FC = () => {
   const [showBuilderModal, setShowBuilderModal] = useState(false);
   const [showQuickFilter, setShowQuickFilter] = useState(false);
   const [orderBy, setOrderBy] = useState<SortSpec[]>(saved.orderBy || []);
-  const { blocks, queryError, setQueryError, totalFilteredRows, setTotalFilteredRows, lastExecMs, fetchBlock, resetBlocks, acceptRows, acceptQueryError } = useVirtualBlocks();
+  const { blocks, queryError, setQueryError, totalFilteredRows, setTotalFilteredRows, fetchBlock, resetBlocks, acceptRows, acceptQueryError } = useVirtualBlocks();
   const firstBlockReady = Boolean(blocks[0]?.rows.length);
   useEffect(() => {
     const grid = gridContainerRef.current;
@@ -182,12 +182,14 @@ export const App: React.FC = () => {
           setInitError(null);
           setMetadata(meta);
           setCanvasProbe(Boolean(config.canvasProbe));
+          const configuredPageSize = Number.isFinite(config.pageSize) ? Math.trunc(config.pageSize) : 500;
+          const initialPageSize = Math.max(1, Math.min(1000, configuredPageSize || 500));
           if (meta.browseOnly) {
             setAppliedWhere('');
             setWhereInput('');
             setOrderBy([]);
           }
-          setPageSize(config.pageSize || 500);
+          setPageSize(initialPageSize);
           setTotalFilteredRows(meta.rowCount);
 
           const allNames = meta.variables.map((v) => v.name);
@@ -232,11 +234,11 @@ export const App: React.FC = () => {
           const restoredTop = Math.min(Math.max(0, saved.scrollTop || 0), Math.max(0, meta.rowCount - 1) * ROW_HEIGHT);
           setScrollTop(restoredTop);
           fetchBlock(
-            Math.floor(restoredTop / (ROW_HEIGHT * (config.pageSize || 500))),
+            Math.floor(restoredTop / (ROW_HEIGHT * initialPageSize)),
             initSelected,
             meta.browseOnly ? '' : saved.appliedWhere || '',
             meta.browseOnly ? [] : saved.orderBy || [],
-            config.pageSize || 500
+            initialPageSize
           );
           break;
         }
@@ -988,6 +990,16 @@ export const App: React.FC = () => {
             >
               ⬇ Parquet
             </button>
+            <button
+              className="sas-btn"
+              disabled={metadata.browseOnly}
+              onClick={() => vscode.postMessage({
+                type: 'EXPORT_DATA',
+                payload: { format: 'xlsx', columns: selectedColumns, whereExpr: appliedWhere, orderBy },
+              })}
+            >
+              ⬇ Excel
+            </button>
           </div>
         </div>
       </header>
@@ -1198,7 +1210,7 @@ export const App: React.FC = () => {
 
       {/* 底部状态栏：左侧数据集无锁状态与行列计数 + 右侧 Excel 风格框选区域即时汇总 */}
       <StatusBar metadata={metadata} totalFilteredRows={totalFilteredRows} selectedColumnCount={selectedColumns.length}
-        lastExecMs={lastExecMs} selectionAgg={selectionAgg} />
+        selectionAgg={selectionAgg} />
 
       {/* 列头漏斗快速筛选浮层 */}
       {funnelTarget && (

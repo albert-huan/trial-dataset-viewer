@@ -5,7 +5,7 @@
     "name": "Albert.Huan"
   },
   "description": "Read-only clinical dataset viewer for SAS, XPORT, CDISC Dataset-JSON v1.1, and RDS data frames.",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "publisher": "albert-huan",
   "icon": "icon.png",
   "license": "Apache-2.0",
@@ -190,6 +190,8 @@
         "sasdatasetsViewer.pageSize": {
           "type": "number",
           "default": 500,
+          "minimum": 1,
+          "maximum": 1000,
           "description": "Number of rows fetched per virtual scroll block."
         }
       }
@@ -198,6 +200,9 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:wasm": "node scripts/build-readstat-wasm.mjs",
+    "runtime:python": "node scripts/prepare_python_runtime.mjs",
+    "runtime:python:all": "node scripts/prepare_python_runtime.mjs all",
+    "runtime:smoke": "node scripts/smoke_python_runtime.mjs",
     "watch": "node scripts/build.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/engine.test.mjs",
@@ -206,9 +211,10 @@
     "test:golden": "node scripts/run_golden.mjs",
     "benchmark:ipc": "node scripts/benchmark_ipc.mjs",
     "package:check": "node scripts/check_package.mjs",
+    "package:check:all": "node scripts/check_all_packages.mjs",
     "package:release": "node scripts/package_release.mjs",
     "vscode:prepublish": "npm run build",
-    "package": "vsce package --no-dependencies --readme-path README.extension.md"
+    "package": "node scripts/package_release.mjs universal"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.3",

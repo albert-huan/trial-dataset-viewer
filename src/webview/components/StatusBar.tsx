@@ -6,11 +6,21 @@ interface Props {
   metadata: SasDatasetMetadata;
   totalFilteredRows: number;
   selectedColumnCount: number;
-  lastExecMs: number;
   selectionAgg: ReturnType<typeof useCellSelection>['selectionAgg'];
 }
 
-export function StatusBar({ metadata, totalFilteredRows, selectedColumnCount, lastExecMs, selectionAgg }: Props) {
+function formatFileSize(bytes: number): string {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return `${bytes.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${units[unit]}`;
+}
+
+export function StatusBar({ metadata, totalFilteredRows, selectedColumnCount, selectionAgg }: Props) {
+  const { fileSizeBytes, loadTimeMs } = metadata;
   return (
     <footer className="sas-statusbar">
       <div className="sas-status-left">
@@ -31,11 +41,15 @@ export function StatusBar({ metadata, totalFilteredRows, selectedColumnCount, la
         <span>
           列: <strong>{selectedColumnCount}/{metadata.columnCount}</strong>
         </span>
-        <span style={{ opacity: 0.75 }}>{metadata.engineName}</span>
+        <span title={`${fileSizeBytes.toLocaleString()} 字节`}>文件大小: {formatFileSize(fileSizeBytes)}</span>
+        {loadTimeMs !== undefined && (
+          <span title="数据集打开或重新加载至元数据就绪的耗时">
+            加载耗时: {loadTimeMs >= 1000 ? `${(loadTimeMs / 1000).toFixed(2)} s` : `${loadTimeMs.toFixed(1)} ms`}
+          </span>
+        )}
         {metadata.datasetJsonMetadata && (
           <span title={JSON.stringify(metadata.datasetJsonMetadata, null, 2)}>Dataset-JSON metadata ⓘ</span>
         )}
-        <span style={{ opacity: 0.75 }}>{lastExecMs} ms</span>
       </div>
 
       {selectionAgg && (

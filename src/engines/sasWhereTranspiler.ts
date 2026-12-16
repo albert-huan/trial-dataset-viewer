@@ -264,6 +264,9 @@ export function transpileSasWhereToSql(
   rawExpr: string,
   variables: SasVariableMetadata[]
 ): string {
+  if (typeof rawExpr !== 'string' || rawExpr.length > 16_384) {
+    throw new RangeError('WHERE 表达式长度不能超过 16,384 个字符。');
+  }
   const trimmed = rawExpr.trim();
   if (!trimmed) {
     return '';

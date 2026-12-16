@@ -88,6 +88,86 @@ test('daemon startup rejects invalid Python configuration and can retry', { time
   }
 });
 
+test('bundled Python runtime is resolved and its worker environment is isolated', async () => {
+  const {
+    bundledRuntimeTarget,
+    getBundledPythonExecutable,
+    isBundledPythonExecutable,
+    createPythonWorkerEnv,
+  } = await loadSource('src/engines/pythonRuntime.ts');
+  const tempRoot = fs.mkdtempSync(path.join(tmpdir(), 'bundled-python-'));
+  try {
+    assert.equal(bundledRuntimeTarget('win32', 'x64'), 'win32-x64');
+    assert.equal(bundledRuntimeTarget('win32', 'arm64'), 'win32-arm64');
+    assert.equal(bundledRuntimeTarget('linux', 'x64'), 'linux-x64');
+    assert.equal(bundledRuntimeTarget('linux', 'arm64'), 'linux-arm64');
+    assert.equal(bundledRuntimeTarget('darwin', 'x64'), 'darwin-x64');
+    assert.equal(bundledRuntimeTarget('darwin', 'arm64'), 'darwin-arm64');
+    assert.equal(bundledRuntimeTarget('freebsd', 'x64'), null);
+    assert.equal(getBundledPythonExecutable(tempRoot, 'win32', 'x64'), null);
+    assert.equal(getBundledPythonExecutable(tempRoot, 'linux', 'x64'), null);
+    assert.equal(getBundledPythonExecutable(tempRoot, 'darwin', 'arm64'), null);
+
+    const expected = path.join(tempRoot, 'runtime', 'win32-x64', 'python.exe');
+    fs.mkdirSync(path.dirname(expected), { recursive: true });
+    fs.writeFileSync(expected, '');
+    assert.equal(getBundledPythonExecutable(tempRoot, 'win32', 'x64'), expected);
+    assert.equal(isBundledPythonExecutable(tempRoot, expected, 'win32', 'x64'), true);
+    assert.equal(isBundledPythonExecutable(tempRoot, path.join(tempRoot, 'system-python.exe'), 'win32', 'x64'), false);
+
+    const expectedLinux = path.join(tempRoot, 'runtime', 'linux-x64', 'bin', 'python3');
+    fs.mkdirSync(path.dirname(expectedLinux), { recursive: true });
+    fs.writeFileSync(expectedLinux, '');
+    assert.equal(getBundledPythonExecutable(tempRoot, 'linux', 'x64'), expectedLinux);
+    assert.equal(isBundledPythonExecutable(tempRoot, expectedLinux, 'linux', 'x64'), true);
+    assert.equal(isBundledPythonExecutable(tempRoot, expected, 'linux', 'x64'), false);
+
+    const expectedDarwin = path.join(tempRoot, 'runtime', 'darwin-arm64', 'bin', 'python3');
+    fs.mkdirSync(path.dirname(expectedDarwin), { recursive: true });
+    fs.writeFileSync(expectedDarwin, '');
+    assert.equal(getBundledPythonExecutable(tempRoot, 'darwin', 'arm64'), expectedDarwin);
+    assert.equal(isBundledPythonExecutable(tempRoot, expectedDarwin, 'darwin', 'arm64'), true);
+    assert.equal(isBundledPythonExecutable(tempRoot, expectedLinux, 'darwin', 'arm64'), false);
+
+    const expectedWinArm = path.join(tempRoot, 'runtime', 'win32-arm64', 'python.exe');
+    fs.mkdirSync(path.dirname(expectedWinArm), { recursive: true });
+    fs.writeFileSync(expectedWinArm, '');
+    assert.equal(getBundledPythonExecutable(tempRoot, 'win32', 'arm64'), expectedWinArm);
+    assert.equal(isBundledPythonExecutable(tempRoot, expectedWinArm, 'win32', 'arm64'), true);
+
+    const env = createPythonWorkerEnv({
+      PATH: '/usr/bin',
+      PYTHONPATH: '/system/site-packages',
+      PYTHONHOME: '/system/python',
+      PythonNoUserSite: '0',
+      PYTHONDONTWRITEBYTECODE: '0',
+      VIRTUAL_ENV: '/venv',
+      CONDA_PREFIX: '/conda',
+      PYTHONIOENCODING: 'latin-1',
+      SAS_VIEWER_NODE: 'old-node',
+    }, { bundled: true, execPath: 'node' });
+    assert.equal(env.PATH, '/usr/bin');
+    assert.equal(env.PYTHONPATH, undefined);
+    assert.equal(env.PYTHONHOME, undefined);
+    assert.equal(env.PYTHONUSERBASE, undefined);
+    assert.equal(env.VIRTUAL_ENV, undefined);
+    assert.equal(env.CONDA_PREFIX, undefined);
+    assert.equal(env.PythonNoUserSite, undefined);
+    assert.equal(env.PYTHONDONTWRITEBYTECODE, '1');
+    assert.equal(env.PYTHONNOUSERSITE, '1');
+    assert.equal(env.PYTHONIOENCODING, 'utf-8');
+    assert.equal(env.PYTHONUTF8, '1');
+    assert.equal(env.SAS_VIEWER_NODE, 'node');
+
+    const externalEnv = createPythonWorkerEnv({ PYTHONPATH: '/user/lib' }, { bundled: false, execPath: 'node' });
+    assert.equal(externalEnv.PYTHONPATH, '/user/lib');
+    assert.equal(externalEnv.PYTHONNOUSERSITE, undefined);
+    assert.equal(externalEnv.PYTHONDONTWRITEBYTECODE, undefined);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test('typed temporal literals can share a list or range with SAS missing codes', () => {
   const vars = [['ADT', 'date'], ['ADTM', 'datetime'], ['ATM', 'time']].map(([name, type]) => ({ name, type, rawType: 'numeric' }));
   const predicates = [

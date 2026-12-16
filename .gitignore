@@ -3,6 +3,7 @@ node_modules/
 /.wasm-tools/
 /dist/
 /release/
+/runtime/
 *.vsix
 *.tsbuildinfo
 
@@ -34,3 +35,13 @@ Thumbs.db
 !.env.example
 .npmrc
 /docs/
+!/docs/
+docs/*
+!/docs/FILTER_WHERE_COMPATIBILITY.md
+.vscode/settings.json
+test/adcm.sas7bdat
+test/fixtures/missing28.sas7bdat
+test/fixtures/upstream/missing_test.sas7bdat
+test/fixtures/upstream/sample_bincompressed.sas7bdat
+test/fixtures/upstream/sample.sas7bdat
+test/fixtures/upstream/test_data_linux.sas7bdat

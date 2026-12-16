@@ -26,13 +26,17 @@ import pyreadstat
 import duckdb
 import pandas as pd
 try:
+    from .xlsx_export import write_xlsx
+except ImportError:
+    from xlsx_export import write_xlsx
+try:
     from .dataset_json import DatasetJsonSession
     from .rds_dataset import RdsSession
-    from .session_common import ViewerSession, connect_viewer, quote_ident
+    from .session_common import ViewerSession, connect_viewer, quote_ident, validate_dataset_columns, validate_page_request, validate_page_cells, validate_order_by
 except ImportError:  # The worker is also launched directly as a script by VS Code.
     from dataset_json import DatasetJsonSession
     from rds_dataset import RdsSession
-    from session_common import ViewerSession, connect_viewer, quote_ident
+    from session_common import ViewerSession, connect_viewer, quote_ident, validate_dataset_columns, validate_page_request, validate_page_cells, validate_order_by
 
 # Force UTF-8 line-buffered stdio on Windows & Linux
 if hasattr(sys.stdin, "reconfigure"):
@@ -146,14 +150,18 @@ class DatasetSession:
         self.encoding = encoding if encoding and encoding != "auto" else None
         self.auto_detect_catalog = auto_detect_catalog
         self.export_directory = tempfile.TemporaryDirectory(prefix="trial-viewer-export-")
+        self.conn = None
         try:
             self.conn = connect_viewer(Path(self.export_directory.name))
         except Exception:
+            if self.conn is not None:
+                self.conn.close()
             self.export_directory.cleanup()
             raise
         self.metadata = {}
-        self.raw_df = None
+        self.raw_temporal_columns = {}
         self.filtered_counts = OrderedDict()
+        self.profile_cache = OrderedDict()
         self.manual_catalog = None
         self.catalog_warnings = []
         self.special_missing_cells = {}  # (row_idx, col_name) -> 'A'..'Z' or '_'
@@ -263,6 +271,7 @@ class DatasetSession:
         self.special_missing_cells.clear()
         self.special_missing_counts.clear()
 
+        validate_dataset_columns(meta.column_names)
         variables = []
         # Share unchanged buffers with raw mode; only replace converted columns.
         df_clean = df_raw.copy(deep=False)
@@ -330,7 +339,9 @@ class DatasetSession:
 
         # Add internal 0-based _row_id_ to preserve exact SAS observation order & map raw/missing cells
         df_clean.insert(0, "__sas_row_id__", range(len(df_clean)))
-        self.raw_df = df_raw
+        self.raw_temporal_columns = {
+            col: df_raw[col].array for col in temporal_columns
+        }
 
         self.conn.execute("DROP TABLE IF EXISTS current_dataset;")
         self.conn.register("df_clean_view", df_clean)
@@ -501,12 +512,11 @@ class DatasetSession:
     def order_clause(self, order_by, nulls_first_asc=True):
         parts = []
         allowed = {v['name'] for v in self.metadata['variables']}
-        for item in order_by or []:
+        order_by = validate_order_by(order_by, allowed)
+        for item in order_by:
             column = item['column']
-            if column not in allowed:
-                raise ValueError('Unknown sort column')
             ident = quote_ident(column)
-            direction = 'DESC' if str(item.get('direction')).upper() == 'DESC' else 'ASC'
+            direction = item['direction']
             first = nulls_first_asc == (direction == 'ASC')
             parts.append(f"{ident} {direction} NULLS {'FIRST' if first else 'LAST'}")
             if column in self.special_missing_counts:
@@ -526,9 +536,7 @@ class DatasetSession:
     ) -> dict:
         t0 = time.perf_counter()
         all_var_names = [v["name"] for v in self.metadata["variables"]]
-        selected_cols = [c for c in (columns or all_var_names) if c in all_var_names]
-        if not selected_cols:
-            selected_cols = all_var_names
+        selected_cols = validate_page_request(offset, limit, columns, all_var_names)
 
         select_expr = ", ".join(["__sas_row_id__"] + [quote_ident(c) for c in selected_cols])
         base_source = (
@@ -547,6 +555,8 @@ class DatasetSession:
                     self.filtered_counts.popitem(last=False)
             total_filtered = self.filtered_counts[filter_key]
             self.filtered_counts.move_to_end(filter_key)
+
+        validate_page_cells(min(limit, max(0, int(total_filtered) - offset)), selected_cols)
 
         order_clause = self.order_clause(order_by, nulls_first_asc)
 
@@ -571,8 +581,6 @@ class DatasetSession:
         rows = []
         raw_rows = []
         special_missing = {}
-        raw_columns = [self.raw_df[col].array for col in col_names[1:]]
-
         for slice_idx, tup in enumerate(fetched):
             orig_row_id = int(tup[0])
             row_obj = {"__rowNum__": orig_row_id + 1}
@@ -582,7 +590,8 @@ class DatasetSession:
                 val = serialize_value(tup[c_i])
                 row_obj[col_name] = val
                 # Raw underlying SAS numeric / string value
-                raw_cell = raw_columns[c_i - 1][orig_row_id]
+                raw_cell = self.raw_temporal_columns[col_name][orig_row_id] \
+                    if col_name in self.raw_temporal_columns else tup[c_i]
                 if (orig_row_id, col_name) in self.special_missing_cells:
                     tag = self.special_missing_cells[(orig_row_id, col_name)]
                     special_missing[f"{slice_idx}:{col_name}"] = tag
@@ -609,6 +618,11 @@ class DatasetSession:
                 "totalDistinct": total_distinct}
 
     def group_values(self, column_name, where_sql, limit, search=None):
+        allowed = {v['name'] for v in self.metadata['variables']}
+        if column_name not in allowed:
+            raise ValueError(f"Unknown column: {column_name!r}")
+        if search is not None and (not isinstance(search, str) or len(search) > 256):
+            raise ValueError("Distinct-value search must be text of at most 256 characters.")
         col_ident = quote_ident(column_name)
         meta = next(v for v in self.metadata['variables'] if v['name'] == column_name)
         quoted_name = "'" + column_name.replace("'", "''") + "'"
@@ -644,6 +658,11 @@ class DatasetSession:
         return items, res[0][3] if res else 0
 
     def profile_column(self, column_name: str, where_sql: str = None) -> dict:
+        cache_key = (column_name, (where_sql or "").strip())
+        cache = getattr(self, "profile_cache", None)
+        if cache is not None and cache_key in cache:
+            cache.move_to_end(cache_key)
+            return cache[cache_key]
         col_ident = quote_ident(column_name)
         var_meta = next((v for v in self.metadata["variables"] if v["name"] == column_name), None)
         if var_meta is None:
@@ -658,7 +677,7 @@ class DatasetSession:
         totals = self.conn.execute(
             f"""
             SELECT
-                COUNT(*)::INTEGER AS total_cnt,
+                COUNT(*)::BIGINT AS total_cnt,
                 COUNT(*) FILTER (WHERE {missing_expr}) AS miss_cnt,
                 COUNT(DISTINCT {col_ident}) FILTER (WHERE NOT ({missing_expr})) AS dist_cnt
             FROM {base_source};
@@ -673,7 +692,7 @@ class DatasetSession:
             st = self.conn.execute(
                 f"""
                 SELECT
-                    COUNT({col_ident})::INTEGER AS n,
+                    COUNT({col_ident})::BIGINT AS n,
                     MIN({col_ident})::DOUBLE,
                     QUANTILE_CONT({col_ident}, 0.25)::DOUBLE,
                     MEDIAN({col_ident})::DOUBLE,
@@ -742,7 +761,7 @@ class DatasetSession:
                     if tag is not None:
                         tag_counts[tag] = tag_counts.get(tag, 0) + 1
 
-        return {
+        result = {
             "columnName": column_name,
             "totalCount": total_cnt,
             "missingCount": miss_cnt,
@@ -753,6 +772,11 @@ class DatasetSession:
             "numericStats": numeric_stats,
             "topFrequencies": top_freq,
         }
+        if cache is not None:
+            cache[cache_key] = result
+            if len(cache) > 32:
+                cache.popitem(last=False)
+        return result
 
     def export_data(
         self,
@@ -765,7 +789,7 @@ class DatasetSession:
     ):
         all_var_names = [v["name"] for v in self.metadata["variables"]]
         selected_cols = all_var_names if columns is None else [c for c in columns if c in all_var_names]
-        if not selected_cols:
+        if columns is not None and (not selected_cols or len(set(selected_cols)) != len(selected_cols) or len(selected_cols) != len(columns)):
             raise ValueError("Export requires at least one valid column.")
         projected = [quote_ident(c) for c in selected_cols]
         used_names = {name.casefold() for name in all_var_names}
@@ -788,16 +812,18 @@ class DatasetSession:
         )
         order_clause = self.order_clause(order_by, nulls_first_asc)
 
-        formats = {"csv": "FORMAT CSV, HEADER TRUE", "parquet": "FORMAT PARQUET"}
-        if fmt not in formats:
+        if fmt not in {"csv", "parquet", "xlsx"}:
             raise ValueError(f"Unsupported export format: {fmt!r}")
         target = Path(target_path).absolute()
         with tempfile.TemporaryDirectory(dir=self.export_directory.name) as directory:
             intermediate = Path(directory) / f"export.{fmt}"
-            self.conn.execute(
-                f"COPY (SELECT {select_expr} FROM {base_source} {order_clause}) TO ? ({formats[fmt]})",
-                [intermediate.as_posix()],
-            )
+            query = f"SELECT {select_expr} FROM {base_source} {order_clause}"
+            if fmt == "xlsx":
+                cursor = self.conn.execute(query)
+                write_xlsx(intermediate, [description[0] for description in cursor.description], cursor)
+            else:
+                format_clause = "FORMAT CSV, HEADER TRUE" if fmt == "csv" else "FORMAT PARQUET"
+                self.conn.execute(f"COPY ({query}) TO ? ({format_clause})", [intermediate.as_posix()])
             # Stage on the destination filesystem, so failed copies cannot truncate an existing export.
             with tempfile.TemporaryDirectory(dir=target.parent) as staging:
                 staged = Path(staging) / "export"
@@ -809,7 +835,7 @@ class DatasetSession:
             self.conn.close()
         except Exception:
             pass
-        self.raw_df = None
+        self.raw_temporal_columns = {}
         self.export_directory.cleanup()
 
 

@@ -139,7 +139,7 @@ try {
   const cases = [
     { name: '500x2', limit: 500, columns: ['ID', 'VALUE'] },
     { name: `500x${columns}`, limit: 500, columns: allColumns },
-    { name: `5000x${columns}`, limit: 5000, columns: allColumns },
+    { name: `1000x${columns}`, limit: 1000, columns: allColumns },
     { name: `filtered-sorted-500x${columns}`, limit: 500, offset: 100, columns: allColumns, whereSql: '"GROUP" = 3', orderBy: [{ column: 'VALUE', direction: 'DESC' }] },
   ];
   const results = {};

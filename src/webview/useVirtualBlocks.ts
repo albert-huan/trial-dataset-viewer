@@ -14,7 +14,6 @@ export function useVirtualBlocks() {
   const pendingBlocksRef = useRef<Set<number>>(new Set());
   const queryVersionRef = useRef<number>(1);
   const [totalFilteredRows, setTotalFilteredRows] = useState<number>(0);
-  const [lastExecMs, setLastExecMs] = useState<number>(0);
 
   const fetchBlock = useCallback(
     (
@@ -63,7 +62,6 @@ export function useVirtualBlocks() {
     const bIdx = Number(blockStr);
     pendingBlocksRef.current.delete(bIdx);
     setTotalFilteredRows(res.totalFilteredRows);
-    setLastExecMs(res.executionTimeMs);
     setQueryError(null);
 
     setBlocks((prev) => {
@@ -98,5 +96,5 @@ export function useVirtualBlocks() {
     );
   }, []);
 
-  return { blocks, queryError, setQueryError, totalFilteredRows, setTotalFilteredRows, lastExecMs, fetchBlock, resetBlocks, acceptRows, acceptQueryError };
+  return { blocks, queryError, setQueryError, totalFilteredRows, setTotalFilteredRows, fetchBlock, resetBlocks, acceptRows, acceptQueryError };
 }

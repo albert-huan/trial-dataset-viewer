@@ -86,6 +86,10 @@ main <- function() {
   if (!is.data.frame(object)) stop("RDS object is not a data.frame or tibble.")
   if (anyDuplicated(names(object))) stop("RDS data frame has duplicate column names.")
   if (any(!nzchar(names(object)))) stop("RDS data frame contains an unnamed column.")
+  reserved <- c("__rowNum__", "__sas_row_id__", "__trial_dataset_workbench_row_id__")
+  if (any(tolower(names(object)) %in% tolower(reserved))) {
+    stop("RDS data frame contains a column name reserved by the viewer.")
+  }
 
   kinds <- character(ncol(object))
   semantic <- character(ncol(object))

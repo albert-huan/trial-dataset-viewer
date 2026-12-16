@@ -54,6 +54,7 @@ export interface SasDatasetMetadata {
   createdAt?: string;
   modifiedAt?: string;
   fileSizeBytes: number;
+  loadTimeMs?: number;
   engineName: string;
   detectedCatalogPath?: string;
   catalogFormats?: FormatCatalogMap;
@@ -182,7 +183,7 @@ export type WebviewToExtMessage =
   | {
       type: 'EXPORT_DATA';
       payload: {
-        format: 'csv' | 'parquet';
+        format: 'csv' | 'parquet' | 'xlsx';
         columns?: string[];
         whereExpr?: string;
         orderBy?: SortSpec[];

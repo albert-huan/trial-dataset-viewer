@@ -15,13 +15,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [universal, win32-x64, darwin-arm64, darwin-x64, linux-x64]
+        target: [universal, win32-x64, win32-arm64, linux-x64, linux-arm64, darwin-x64, darwin-arm64]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: 4.0.10
@@ -34,8 +37,16 @@ jobs:
       - run: npm run typecheck
       - run: npm run build:wasm -- .wasm-tools/ReadStat
       - run: npm run build
+      - name: Prepare bundled Python runtimes
+        shell: bash
+        run: |
+          if [ "${{ matrix.target }}" = "universal" ]; then
+            npm run runtime:python -- all
+          else
+            npm run runtime:python -- "${{ matrix.target }}"
+          fi
       # Fixture-dependent suites run locally; clinical sample files are not in Git.
-      - run: npm run package:check
+      - run: npm run package:check -- ${{ matrix.target }}
       - run: npm run package:release -- ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:

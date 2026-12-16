@@ -7,12 +7,14 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 import time
 
 try:
-    from .session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident
+    from .session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident, validate_dataset_columns, validate_page_request, validate_page_cells
 except ImportError:
-    from session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident
+    from session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident, validate_dataset_columns, validate_page_request, validate_page_cells
 
 
 class RdsSession:
@@ -72,23 +74,41 @@ class RdsSession:
             for name in tuple(worker_env):
                 if name.upper() == "LANG" or name.upper().startswith("LC_"):
                     worker_env.pop(name, None)
-        process = subprocess.Popen(
-            [executable, "--vanilla", script, self.file_path],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=worker_env,
-        )
+        stderr_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
+        try:
+            process = subprocess.Popen(
+                [executable, "--vanilla", script, self.file_path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=stderr_file,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=worker_env,
+            )
+        except Exception:
+            stderr_file.close()
+            raise
+        timed_out = threading.Event()
+        def stop_overdue_process():
+            timed_out.set()
+            try:
+                process.kill()
+            except OSError:
+                pass
+        timeout = threading.Timer(15 * 60, stop_overdue_process)
+        timeout.daemon = True
+        timeout.start()
         started = time.perf_counter()
         try:
             first = process.stdout.readline()
             if not first:
-                error = process.stderr.read().strip()
+                stderr_file.seek(0)
+                error = stderr_file.read().strip()
                 process.wait()
+                if timed_out.is_set():
+                    raise RuntimeError("RDS preview exceeded the 15 minute load limit.")
                 raise RuntimeError(error or "Rscript did not return RDS metadata.")
             envelope = json.loads(first)
             if envelope.get("kind") != "metadata" or not isinstance(envelope.get("metadata"), dict):
@@ -99,6 +119,7 @@ class RdsSession:
                 raise RuntimeError("RDS Worker returned invalid column metadata.")
 
             names = [v["name"] for v in variables]
+            validate_dataset_columns(names)
             schema = [_quote_ident(_ROW_ID) + " BIGINT"]
             schema.extend(_quote_ident(name) + " VARCHAR" for name in names)
             self.conn.execute(f"CREATE TABLE current_dataset ({', '.join(schema)})")
@@ -123,8 +144,11 @@ class RdsSession:
                     batch.clear()
             if batch:
                 self.conn.executemany(insert, batch)
-            stderr = process.stderr.read().strip()
+            stderr_file.seek(0)
+            stderr = stderr_file.read().strip()
             code = process.wait()
+            if timed_out.is_set():
+                raise RuntimeError("RDS preview exceeded the 15 minute load limit.")
             if code != 0:
                 raise RuntimeError(stderr or f"Rscript exited with code {code}.")
             if row_index != metadata.get("rowCount"):
@@ -143,18 +167,18 @@ class RdsSession:
             process.wait()
             raise
         finally:
+            timeout.cancel()
             process.stdout.close()
-            process.stderr.close()
+            stderr_file.close()
 
     def query_rows(self, offset, limit, columns=None, where_sql=None, order_by=None, **_kwargs):
         if where_sql and where_sql.strip() or order_by:
             raise ValueError("RDS 首版仅支持原序分页浏览。")
         started = time.perf_counter()
         all_columns = [v["name"] for v in self.metadata["variables"]]
-        selected = [c for c in (columns or all_columns) if c in all_columns] or all_columns
+        selected = validate_page_request(offset, limit, columns, all_columns)
+        validate_page_cells(min(limit, max(0, self.metadata["rowCount"] - offset)), selected)
         projection = ", ".join([_quote_ident(_ROW_ID)] + [_quote_ident(c) for c in selected])
-        offset = max(0, int(offset))
-        limit = max(0, int(limit))
         fetched = self.conn.execute(
             f"SELECT {projection} FROM current_dataset ORDER BY {_quote_ident(_ROW_ID)} LIMIT ? OFFSET ?",
             [limit, offset],

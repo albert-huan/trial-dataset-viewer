@@ -124,6 +124,7 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
 
     const getViewerConfig = (): ViewerInitialConfig => {
       const cfg = vscode.workspace.getConfiguration('sasdatasetsViewer');
+      const configuredPageSize = cfg.get<number>('pageSize', 500);
       return {
         canvasProbe: Boolean(probeTarget),
         headerDisplayMode: cfg.get<HeaderDisplayMode>('headerDisplayMode', 'name-label-format'),
@@ -133,7 +134,9 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
         ),
         autoPinKeyColumns: cfg.get<string[]>('autoPinKeyColumns', ['STUDYID', 'USUBJID']),
         sasSortNullsFirst: cfg.get<boolean>('sasSortNullsFirst', true),
-        pageSize: cfg.get<number>('pageSize', 500),
+        pageSize: Number.isFinite(configuredPageSize)
+          ? Math.max(1, Math.min(1000, Math.trunc(configuredPageSize) || 500))
+          : 500,
       };
     };
 
@@ -364,7 +367,9 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
               filters:
                 fmt === 'parquet'
                   ? { 'Apache Parquet': ['parquet'] }
-                  : { 'CSV (UTF-8)': ['csv'] },
+                  : fmt === 'xlsx'
+                    ? { 'Excel Workbook': ['xlsx'] }
+                    : { 'CSV (UTF-8)': ['csv'] },
             });
             if (!saveUri) {
               return;

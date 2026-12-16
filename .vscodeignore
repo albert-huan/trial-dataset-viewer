@@ -16,4 +16,7 @@
 !python/dataset_json.py
 !python/session_common.py
 !python/rds_dataset.py
+# Bundled runtime directories are allowlisted per target by scripts/package_support.mjs.
 !python/rds_worker.R
+!python/xlsx_export.py
+!ARCHITECTURE_AND_DEVELOPMENT.md

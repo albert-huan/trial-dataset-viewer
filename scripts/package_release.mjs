@@ -1,15 +1,30 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  ALL_RUNTIME_TARGETS,
+  runtimeRequiredFilesForTarget,
+  runtimeTargetsForTarget,
+  writeTargetIgnoreFile,
+} from './package_support.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const target = process.argv[2] || 'universal';
-const allowedTargets = new Set(['universal', 'win32-x64', 'darwin-arm64', 'darwin-x64', 'linux-x64']);
+const allowedTargets = new Set(['universal', ...ALL_RUNTIME_TARGETS]);
 if (!allowedTargets.has(target)) {
   throw new Error(`Unsupported VSIX target: ${target}`);
 }
+const missingRuntime = runtimeRequiredFilesForTarget(target).filter((file) => !existsSync(resolve(root, file)));
+if (missingRuntime.length) {
+  const runtimeTargets = runtimeTargetsForTarget(target).join(' ');
+  throw new Error(
+    `${target} release requires the bundled Python runtime (${missingRuntime.join(', ')}). `
+    + `Run \`npm run runtime:python -- ${runtimeTargets}\` first.`
+  );
+}
+const ignoreFile = writeTargetIgnoreFile(root, target);
 
 const vsce = resolve(root, 'node_modules/@vscode/vsce/vsce');
 const outDir = resolve(root, 'release', 'github');
@@ -20,6 +35,7 @@ execFileSync(process.execPath, [vsce, 'package',
   '--allow-missing-repository',
   '--no-rewrite-relative-links',
   '--readme-path', 'README.extension.md',
+  '--ignoreFile', ignoreFile,
   ...(target === 'universal' ? [] : ['--target', target]),
   '--out', output,
 ], {

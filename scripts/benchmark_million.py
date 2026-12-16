@@ -61,6 +61,7 @@ def main():
         started = perf_counter()
         session = DatasetSession(file, auto_detect_catalog=False)
         cold = (perf_counter() - started) * 1000
+        open_peak = peak_bytes()
         cases = {
             'first_page': dict(offset=0, limit=500),
             'deep_page': dict(offset=999_500, limit=500),
@@ -84,9 +85,14 @@ def main():
                                  'p95_ms': round(sorted(samples)[28], 2)}
         finally:
             session.close()
+        process_peak = peak_bytes()
         print(json.dumps({'rows': n, 'columns': args.columns, 'file_bytes': Path(file).stat().st_size,
                           'open_ms': round(cold, 2), 'pages': results,
-                          'baseline_peak_bytes': baseline_peak, 'process_peak_bytes': peak_bytes()}, indent=2))
+                          'baseline_peak_bytes': baseline_peak,
+                          'open_peak_bytes': open_peak,
+                          'open_peak_growth_bytes': max(0, open_peak - baseline_peak),
+                          'process_peak_bytes': process_peak,
+                          'process_peak_growth_bytes': max(0, process_peak - baseline_peak)}, indent=2))
 
 
 if __name__ == '__main__':

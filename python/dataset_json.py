@@ -15,9 +15,9 @@ from decimal import Decimal
 from pathlib import Path
 
 try:
-    from .session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident
+    from .session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident, validate_dataset_columns, validate_page_request, validate_page_cells
 except ImportError:
-    from session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident
+    from session_common import ROW_ID as _ROW_ID, connect_viewer, quote_ident as _quote_ident, validate_dataset_columns, validate_page_request, validate_page_cells
 
 
 def _reject_constant(value: str):
@@ -230,8 +230,7 @@ def _validate_columns(columns):
             raise ValueError(f"Duplicate Dataset-JSON itemOID: {column['itemOID']}.")
         names.add(normalized_name)
         item_oids.add(column["itemOID"])
-        if normalized_name == _ROW_ID.casefold():
-            raise ValueError(f"Column name {column['name']!r} is reserved by the viewer.")
+        validate_dataset_columns([column["name"]])
         if "length" in column and (
             isinstance(column["length"], bool)
             or not isinstance(column["length"], int)
@@ -483,10 +482,9 @@ class DatasetJsonSession:
             raise ValueError("Dataset-JSON v1.1 目前只支持原序分页浏览。")
         started = time.perf_counter()
         all_columns = [v["name"] for v in self.metadata["variables"]]
-        selected = [c for c in (columns or all_columns) if c in all_columns] or all_columns
+        selected = validate_page_request(offset, limit, columns, all_columns)
+        validate_page_cells(min(limit, max(0, self.metadata["rowCount"] - offset)), selected)
         projection = ", ".join([_quote_ident(_ROW_ID)] + [_quote_ident(c) for c in selected])
-        offset = max(0, int(offset))
-        limit = max(0, int(limit))
         fetched = self.conn.execute(
             f"SELECT {projection} FROM current_dataset ORDER BY {_quote_ident(_ROW_ID)} "
             "LIMIT ? OFFSET ?",

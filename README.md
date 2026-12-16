@@ -8,7 +8,7 @@
 
 ## 安装与快速开始
 
-1. 准备 **VS Code 1.85 或以上版本**。使用默认分析引擎时，用准备供扩展使用的 Python 解释器安装以下依赖；Dataset-JSON/NDJSON 和 RDS 预览也需要该 Python 环境。若只浏览 SAS/XPORT 并使用 WASM 原序模式，可跳过 Python 依赖安装。无需安装 SAS；只有预览 RDS 时才需要本机 R。
+1. 准备 **VS Code 1.85 或以上版本**。使用默认分析引擎时，用准备供扩展使用的 Python 解释器安装以下依赖；Dataset-JSON/NDJSON 和 RDS 预览也需要该 Python 环境。若只浏览 SAS/XPORT 并使用 WASM 原序模式，可跳过 Python 依赖安装。`win32-x64`、`win32-arm64`、`linux-x64`、`linux-arm64`、`darwin-x64`、`darwin-arm64` 安装包已内置对应平台的 Python 运行时与依赖，`universal` 包同时内置这六份运行时，使用这些包可跳过此步并离线使用。无需安装 SAS；只有预览 RDS 时才需要本机 R。
 
    ```shell
    python -m pip install pyreadstat duckdb pandas
@@ -19,6 +19,53 @@
 4. 如果扩展找不到正确的解释器，在设置中搜索 `sasdatasetsViewer.pythonPath`，填写解释器可执行文件的绝对路径，而不是 Python 安装目录。RDS 预览会自动探测 Windows 上的 R 安装或 PATH 中的 `Rscript`；如需指定版本，在设置中填写 `sasdatasetsViewer.rscriptPath`。
 
 本地窗口使用本机 Python。Remote-SSH 场景中，扩展和 Python 依赖应安装在远程工作区所在主机；Remote-SSH 界面实测尚未完成。
+
+### 各平台离线使用（内嵌 Python 运行时）
+
+打包出的逐平台安装包与 `universal` 安装包均内嵌可重定位的 CPython 3.12.16 运行时与固定版本的 `pyreadstat`、`duckdb`、`pandas` 等依赖（解压后 Windows x64/ARM64 约 137–146 MB、Linux x64/ARM64 约 175–199 MB、macOS x64/ARM64 约 148–203 MB），安装后无需系统 Python、pip 或联网即可使用全部功能。
+
+- `win32-x64` 包包含 `runtime/win32-x64/python.exe`，适用于 64 位 Intel/AMD Windows。
+- `win32-arm64` 包包含 `runtime/win32-arm64/python.exe`，适用于 Windows on ARM（ARM64）。
+- `linux-x64` 包包含 `runtime/linux-x64/bin/python3`，要求 x86_64 Linux 且 glibc 2.28 及以上（Ubuntu 20.04/22.04/24.04 等）。
+- `linux-arm64` 包包含 `runtime/linux-arm64/bin/python3`，要求 aarch64 Linux 且 glibc 2.28 及以上（如 Ubuntu 22.04/24.04 ARM64 服务器）。
+- `darwin-x64` 包包含 `runtime/darwin-x64/bin/python3`，适用于 Intel Mac（macOS 10.13 及以上）。
+- `darwin-arm64` 包包含 `runtime/darwin-arm64/bin/python3`，适用于 Apple Silicon Mac（macOS 11 及以上）。
+- `universal` 包同时包含上述六份运行时，按宿主平台与 CPU 架构自动选择。
+
+扩展按“`sasdatasetsViewer.pythonPath`（显式设置）→ 随包运行时 → VS Code Python 扩展 → PATH”的顺序选择解释器，并以 `PYTHONNOUSERSITE=1`、清除 `PYTHONPATH`/`PYTHONHOME`、禁用字节码写入等方式隔离启动；Linux 与 macOS 上若安装目录丢失可执行位会自动补上 `0755`。内嵌运行时覆盖 Windows、Linux、macOS 的 x64 与 ARM64 宿主；未内置运行时的包、其他架构或按源码运行仍需自行准备 Python 环境。通过 Remote-SSH 连接远程主机或使用远程容器时，需在远程主机安装对应平台包（如 `linux-x64`、`linux-arm64`）或 `universal` 包。RDS 预览仍需要 R。构建步骤见「从源码开发」。
+
+### 在 Ubuntu 中隔离安装 Python 依赖（不写入系统 Python）
+
+若使用包含内嵌运行时的逐平台包或 `universal` 安装包，可跳过本节；以下步骤适用于未内置运行时的安装包或希望指定自管解释器的场景。
+
+如果不希望向系统 Python 安装包，可以只在用户目录创建一个独立虚拟环境。需要 Python 3.10 或更高版本，以及可用的 `python3 -m venv`。
+
+```bash
+mkdir -p ~/.local/share/trial-dataset-viewer
+python3 -m venv ~/.local/share/trial-dataset-viewer/venv
+~/.local/share/trial-dataset-viewer/venv/bin/python -m pip install --upgrade pip
+~/.local/share/trial-dataset-viewer/venv/bin/python -m pip install pyreadstat duckdb pandas
+~/.local/share/trial-dataset-viewer/venv/bin/python -c "import pyreadstat, duckdb, pandas; print('OK')"
+```
+
+最后一条命令输出 `OK` 后，将解释器可执行文件的绝对路径填入扩展设置 `sasdatasetsViewer.pythonPath`（在 VS Code 设置中搜索该名称，或写入 settings.json）。路径不是目录，也不要使用 `~`；可在终端执行 `echo "$HOME/.local/share/trial-dataset-viewer/venv/bin/python3"` 复制实际路径：
+
+```json
+"sasdatasetsViewer.pythonPath": "/home/你的用户名/.local/share/trial-dataset-viewer/venv/bin/python3"
+```
+
+保存后关闭并重新打开数据集文件即可。依赖只存在于用户目录的虚拟环境中，不会修改系统 Python 或系统 site-packages；删除该目录即可完整移除。
+
+如果 Ubuntu 缺少 `python3-venv`（`python3 -m venv` 报错提示无法安装 pip），可任选其一：
+
+- 安装系统包 `python3-venv` 后重试上述步骤；或
+- 若已安装 pip，改用用户级安装（同样不写入系统目录）：
+  ```bash
+  python3 -m pip install --user pyreadstat duckdb pandas
+  ```
+  此时将 `sasdatasetsViewer.pythonPath` 设为 `/usr/bin/python3`，并保持该用户启用 Python 的 user site（默认启用）。
+
+若通过 Remote-SSH 连接远程 Ubuntu，扩展运行在远程主机上，应在远程主机上创建虚拟环境，并把 `sasdatasetsViewer.pythonPath` 配置在远程设置中；若远程主机为 x86_64 或 aarch64 Linux 且安装了对应内嵌运行时包（`linux-x64`、`linux-arm64` 或 `universal`），则可直接使用内嵌运行时。RDS 预览仍需要该 Ubuntu 主机上有可用的 `Rscript`（可通过 `sasdatasetsViewer.rscriptPath` 指定）。
 
 ## 界面截图
 
@@ -90,7 +137,7 @@
 | 快速筛选、排序 | 点击工具栏中的 **快速筛选** 按钮展开筛选栏（默认收起），再选择变量、操作和候选值；也可点列头漏斗勾选取值，或右键单元格按值筛选、排除。单击变量名切换排序，按住 **Shift** 添加多列排序。 |
 | 输入组合条件 | 在 **WHERE** 栏输入支持的常用 SAS 风格表达式，也可以用条件构建器组合 AND／OR。 |
 | 查看统计和原始值 | 右侧检视栏显示变量频数、缺失值分组和数值分布；双击行号打开单行检视。工具栏可切换格式化值与原始值。 |
-| 质控和导出 | 拖选单元格查看状态栏汇总，并复制为 TSV；也可将当前筛选及所选列导出为 CSV 或 Parquet。 |
+| 质控和导出 | 拖选单元格查看状态栏汇总，并复制为 TSV；也可将当前筛选及所选列导出为 CSV、Parquet 或 Excel 工作簿（XLSX）。 |
 
 ### 筛选示例
 
@@ -98,20 +145,24 @@
 
 不想记 SAS 语法时，点击工具栏中的 **快速筛选** 按钮展开筛选栏（默认收起）：字符列支持“包含文本”和“开头是”，所有列支持“等于”“不等于”“为空/缺失”“非空/非缺失”；候选值会从当前筛选结果中加载到下拉输入框。它生成的条件会追加到已有筛选，复杂场景仍可直接使用 WHERE 栏或条件构建器。
 
-WHERE 栏只承诺支持下面这组常用筛选语法：
+WHERE 栏支持的是一组常用 SAS 风格子集，按类型归纳如下：
 
-- 列名（大小写不敏感）、单引号/双引号字符串、括号。
-- `AND`、`OR`、`NOT`。
-- `=`、`==`、`^=`、`~=`、`!=`、`<>`、`>`、`>=`、`<`、`<=`，以及 `eq`、`ne`、`gt`、`ge`、`lt`、`le` 助记符。
-- `IN` / `NOT IN`（逗号或空格分隔）、`BETWEEN` / `NOT BETWEEN`。
-- 字符列 `contains`、`?`、`not contains` 和 `like`。
-- `missing(col)`、`not missing(col)`、`^missing(col)`；字符空串按 missing 处理。
-- 数值 SAS 缺失码 `.`, `._`, `.A`–`.Z` 的直接比较，以及在 `IN` / `BETWEEN` 中使用。
-- SAS 日期、日期时间、时间常量：`"01MAY2023"d`、`"01MAY2023:12:00:00"dt`、`"08:30:00"t`。
-- 常用数值表达式：`+`、`-`、`*`、`/`、`**`，以及已验证的 `ABS`、`SQRT`、`LOG`、`LOG10`、`EXP`、`CEIL`、`FLOOR`、`INT`、`CEILZ`、`FLOORZ`、`INTZ`、`SIGN`。
-- 常用字符函数：`UPCASE`、`LOWCASE`、`STRIP`、`TRIMN`、`INDEX`。
+| 类型 | 支持的写法 | 示例 / 说明 |
+| --- | --- | --- |
+| 字面量与列引用 | 列名（大小写不敏感）、名称字面量 `'列名'n`、单引号/双引号字符串、数值、括号 | `'PARAM CD'n = 'ALT'` |
+| 逻辑组合 | `AND`、`OR`、`NOT`；前缀否定 `^`、`~`、`¬` | `NOT MISSING(AVAL)`、`^MISSING(USUBJID)` |
+| 比较运算 | `=`、`==`、`eq`；`^=`、`~=`、`¬=`、`!=`、`<>`、`ne`；`>`、`>=`、`gt`、`<`、`<=`、`lt`、`le` | `AVAL GE 40` |
+| 集合与区间 | `IN` / `NOT IN`（逗号或空格分隔）、`BETWEEN` / `NOT BETWEEN` | `PARAMCD IN ('ALT' 'AST')` |
+| 字符匹配 | `contains`、`?`、`not contains`、前缀匹配 `=:`（含 `not =:`）、`LIKE` / `ILIKE` | `AETERM contains 'HEAD'`、`USUBJID =: '01-'` |
+| 缺失判断 | `missing()`、`ismissing()`、`not missing()`、`^missing()`、`~missing()`、`¬missing()`；字符空串按缺失处理 | `MISSING(AVAL)` |
+| SAS 缺失码 | 数值 `.`、`._`、`.A`–`.Z` 可直接比较，也可用于 `IN` 列表与 `BETWEEN` 区间；缺失码可位于比较左侧 | `AVAL = .A`、`.A GE AVAL`、`AVAL IN (._, .A, 40)` |
+| 日期/时间常量 | SAS `d` / `dt` / `t` 字面量，支持两位年份与秒字段 | `"01MAY2023"d`、`"01MAY2023:12:00:00"dt`、`"08:30:00"t` |
+| 数值表达式 | `+`、`-`、`*`、`/`、`**` 与括号；函数 `ABS`、`SQRT`、`LOG`、`LOG10`、`EXP`、`CEIL`、`FLOOR`、`INT`、`CEILZ`、`FLOORZ`、`INTZ`、`SIGN` | `ABS(AVAL) > 5` |
+| 字符函数 | `UPCASE`、`LOWCASE`、`STRIP`、`TRIMN`、`INDEX` | `UPCASE(PARAMCD) = 'ALT'` |
 
 未列出的 SAS 函数、宏变量、数组、子查询、跨表 JOIN、用户自定义函数和完整 DATA step 语义不在筛选器支持范围内；遇到语法错误时请改用快速筛选或条件构建器。
+
+完整的逐类兼容边界、DuckDB 语义说明及新增语法的验证约定见[WHERE 兼容矩阵](docs/FILTER_WHERE_COMPATIBILITY.md)。筛选条件最多 16,384 个字符。
 
 ```sas
 PARAMCD IN ('ALT', 'AST') AND AVAL > 40
@@ -137,7 +188,7 @@ ADT BETWEEN .A AND '01MAY2023'd
 
 ## 大文件与兼容性
 
-数据区由 Canvas 绘制，只渲染可见区域；Python + DuckDB 后端目前仍会在打开时整表加载。Windows 上对 **100 万行 × 50 列**、约 **400 MB** 的合成 XPT v8 实测，后端打开约 **11.85 秒**；打开后，返回 500 行 × 2 列的三种查询后端 P95 约 **5–8 毫秒**。结果不含 VS Code 界面绘制和进程通信，也不代表内存上限。WHERE 筛选只支持前文列出的常用子集。
+数据区由 Canvas 绘制，只渲染可见区域；Python + DuckDB 后端目前仍会在打开时整表加载。分页请求限制为每页 1–1000 行，单页最多 250,000 个单元格，WHERE 表达式最多 16,384 个字符。Windows 上对 **100 万行 × 50 列**、约 **400 MB** 的合成 XPT v8 实测，后端打开约 **11.85 秒**；打开后，返回 500 行 × 2 列的三种查询后端 P95 约 **5–8 毫秒**。结果不含 VS Code 界面绘制和进程通信，也不代表内存上限。WHERE 筛选只支持前文列出的常用子集。
 
 默认 Python + DuckDB 引擎支持分析操作，随包提供的 ReadStat WASM 也用于补扫特殊缺失码。仅需浏览时，可在设置中将 [`sasdatasetsViewer.engine`](package.json:71) 设为 `wasm`，然后重新打开文件：此模式无需 Python，支持原序分页、列投影和单行检视；筛选、排序、列统计、Catalog 和导出仍需切换回 Python 引擎。目前没有 VS Code Web 版本。
 
@@ -162,11 +213,31 @@ python -m unittest discover -s test -p test_sas_worker.py
 python -m unittest discover -s test -p test_dataset_json.py
 npm run test:wasm
 npm run test:golden
-npm run package:check
+npm run runtime:python:all
+npm run package:check -- universal
 npm run package:release -- universal
 ```
 
-`package:release` 将 VSIX 和 SHA-256 校验清单写入 `release/github/`，供本地安装或上传为 GitHub Release 附件。VSIX 只包含运行时文件；测试数据、黄金夹具、源码、构建脚本、CI 配置、WASM 源码、source map、缓存和旧 VSIX 均不会发布。当前不生成 Web Extension 包，`web` 目标尚未具备真正的 Web 入口。
+`package:release` 将 VSIX 和 SHA-256 校验清单写入 `release/github/`，供本地安装或上传为 GitHub Release 附件。VSIX 只包含运行时文件；测试数据、黄金夹具、源码、构建脚本、CI 配置、WASM 源码、source map、缓存和旧 VSIX 均不会发布。
+
+打包内嵌运行时的安装包前，先准备所需的运行时目录（下载固定版本的 python-build-standalone 与固定版本依赖；`runtime/` 已被 Git 忽略，六份运行时合计约 1 GB）：
+
+```shell
+npm run runtime:python:all                     # 准备全部六个目标，等价于 npm run runtime:python -- all
+npm run runtime:python -- win32-x64 darwin-arm64
+npm run package:check -- universal               # 校验 universal 同时包含六份运行时
+npm run package:release -- universal
+npm run package:release -- win32-x64
+npm run package:release -- win32-arm64
+npm run package:release -- linux-x64
+npm run package:release -- linux-arm64
+npm run package:release -- darwin-x64
+npm run package:release -- darwin-arm64
+```
+
+`runtime:python` 在当前平台与目标匹配时（如 Windows 上准备 `win32-x64`、Linux x64 上准备 `linux-x64`）直接运行内置解释器安装依赖；其余包括所有跨平台与跨架构目标会使用宿主 Python 与 pip 交叉下载对应 wheel（例如准备 `linux-x64` 时限定 `manylinux_2_28_x86_64` / `manylinux_2_17_x86_64` / `manylinux2014_x86_64` 平台标签，`linux-arm64` 使用 `aarch64` 标签，macOS 使用 `macosx_11_0_arm64` 或 `macosx_10_13_x86_64`）。`win32-arm64` 的 NumPy 固定为 `2.5.5`（上游提供 cp312 `win_arm64` wheel；其余平台仍为 `2.2.4`）。重复执行会复用已准备好的运行时，加 `--force` 可重新生成。缺少运行时，`package:release -- <target>` 会列出缺失文件并要求先运行对应目标；`-- universal` 要求六个目标全部就绪。跨架构/跨平台的 ARM64 与 macOS 运行时在打包机器上只验证目录布局与架构，发布前应在对应真实平台运行一次导入检查。
+
+当前不生成 Web Extension 包，`web` 目标尚未具备真正的 Web 入口。
 
 Git 仓库保留测试代码和夹具来源说明，但不跟踪测试数据。运行上述完整回归前，需要在本地准备相应夹具；GitHub Actions 执行类型检查、WASM 与扩展构建及 VSIX 内容检查。推送与扩展版本一致的 `v*` 标签会触发 GitHub Release 构建。
 

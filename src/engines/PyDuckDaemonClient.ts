@@ -1,8 +1,15 @@
 import { spawn, ChildProcessWithoutNullStreams, execFile } from 'child_process';
 import * as readline from 'readline';
 import * as path from 'path';
+import { performance } from 'node:perf_hooks';
 import * as vscode from 'vscode';
 import { ReadStatWorkerClient } from './ReadStatWorkerClient';
+import {
+  createPythonWorkerEnv,
+  ensurePythonExecutable,
+  getBundledPythonExecutable,
+  isBundledPythonExecutable,
+} from './pythonRuntime';
 import {
   ColumnDistinctResult,
   ColumnProfileResult,
@@ -21,6 +28,7 @@ interface PendingRequest {
 export class PyDuckDaemonClient implements vscode.Disposable {
   private wasmSessions = new Map<string, ReadStatWorkerClient>();
   private pythonSessions = new Set<string>();
+  private reloadQueues = new Map<string, Promise<void>>();
   private proc: ChildProcessWithoutNullStreams | null = null;
   private rl: readline.Interface | null = null;
   private nextId = 1;
@@ -40,6 +48,17 @@ export class PyDuckDaemonClient implements vscode.Disposable {
       .trim();
     if (cfgPath) {
       return cfgPath;
+    }
+
+    // 优先使用随扩展打包的独立 Python 运行时（离线、不依赖系统 Python）
+    const bundledPath = getBundledPythonExecutable(this.extensionPath);
+    if (bundledPath) {
+      ensurePythonExecutable(bundledPath);
+      if (await this.checkPythonDeps(bundledPath, true)) {
+        this.outputChannel.appendLine(`[Python Probe] Using bundled runtime: ${bundledPath}`);
+        return bundledPath;
+      }
+      this.outputChannel.appendLine(`[Python Probe] Bundled runtime is not usable: ${bundledPath}`);
     }
 
     // 尝试从 VS Code 官方 Python 扩展读取激活解释器（支持 Windows Conda/venv 与 Linux Remote-SSH）
@@ -70,16 +89,22 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     }
 
     throw new Error(
-      '未找到安装有 pyreadstat 与 duckdb 的 Python 环境。请执行 `pip install pyreadstat duckdb pandas` 或在设置 `sasdatasetsViewer.pythonPath` 中指定解释器路径。'
+      '未找到安装有 pyreadstat 与 duckdb 的 Python 环境。请执行 `pip install pyreadstat duckdb pandas`、使用包含内置运行时的 win32-x64 安装包，或在设置 `sasdatasetsViewer.pythonPath` 中指定解释器路径。'
     );
   }
 
-  private checkPythonDeps(cmd: string): Promise<boolean> {
+  private checkPythonDeps(cmd: string, bundled = false): Promise<boolean> {
     return new Promise((resolve) => {
       execFile(
         cmd,
-        ['-c', 'import pyreadstat, duckdb, pandas; print("OK")'],
-        { timeout: 6000 },
+        ['-B', '-c', 'import pyreadstat, duckdb, pandas; print("OK")'],
+        {
+          timeout: bundled ? 15000 : 6000,
+          windowsHide: true,
+          ...(bundled
+            ? { env: createPythonWorkerEnv(process.env, { bundled: true, execPath: process.execPath }) }
+            : {}),
+        },
         (err, stdout) => {
           resolve(!err && stdout.includes('OK'));
         }
@@ -98,16 +123,13 @@ export class PyDuckDaemonClient implements vscode.Disposable {
       const pyBin = await this.resolvePythonExecutable();
       if (this.disposed) throw new Error('SAS 引擎已关闭');
       const workerScript = path.join(this.extensionPath, 'python', 'sas_worker.py');
-      this.outputChannel.appendLine(`[Engine] Starting worker with Python: ${pyBin}`);
+      const usingBundled = isBundledPythonExecutable(this.extensionPath, pyBin);
+      this.outputChannel.appendLine(`[Engine] Starting worker with ${usingBundled ? 'bundled ' : ''}Python: ${pyBin}`);
 
-      const child = spawn(pyBin, ['-u', workerScript], {
+      const child = spawn(pyBin, ['-B', '-u', workerScript], {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          PYTHONIOENCODING: 'utf-8',
-          PYTHONUTF8: '1',
-          SAS_VIEWER_NODE: process.execPath,
-        },
+        windowsHide: true,
+        env: createPythonWorkerEnv(process.env, { bundled: usingBundled, execPath: process.execPath }),
       });
 
       this.proc = child;
@@ -206,14 +228,17 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     encoding?: string,
     autoDetectCatalog = true
   ): Promise<SasDatasetMetadata> {
+    const started = performance.now();
+    const withLoadTime = (metadata: SasDatasetMetadata): SasDatasetMetadata =>
+      ({ ...metadata, loadTimeMs: performance.now() - started });
     const existing = this.wasmSessions.get(sessionId);
-    if (existing) return existing.open(encoding);
+    if (existing) return withLoadTime(await existing.open(encoding));
     const datasetJson = /\.(?:json|ndjson)$/i.test(filePath);
     const rds = /\.rds$/i.test(filePath);
     if (!datasetJson && !rds && vscode.workspace.getConfiguration('sasdatasetsViewer', vscode.Uri.file(filePath)).get('engine', 'python' as string) === 'wasm') {
       const worker = new ReadStatWorkerClient(path.join(this.extensionPath, 'dist'), filePath);
       this.wasmSessions.set(sessionId, worker);
-      try { return await worker.open(encoding); }
+      try { return withLoadTime(await worker.open(encoding)); }
       catch (error) { await this.closeSession(sessionId); throw error; }
     }
     if (datasetJson) {
@@ -238,7 +263,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
             .trim(),
         } : {}),
       });
-      return metadata;
+      return withLoadTime(metadata);
     } catch (error) {
       this.pythonSessions.delete(sessionId);
       throw error;
@@ -246,12 +271,25 @@ export class PyDuckDaemonClient implements vscode.Disposable {
   }
 
   async reloadDataset(sessionId: string, encoding?: string): Promise<SasDatasetMetadata> {
-    const worker = this.wasmSessions.get(sessionId);
-    if (worker) return worker.open(encoding);
-    return this.sendRpc<SasDatasetMetadata>('reload', {
-      sessionId,
-      ...(encoding !== undefined ? { encoding } : {}),
+    const previous = this.reloadQueues.get(sessionId) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(async () => {
+      const started = performance.now();
+      const worker = this.wasmSessions.get(sessionId);
+      const metadata = worker
+        ? await worker.open(encoding)
+        : await this.sendRpc<SasDatasetMetadata>('reload', {
+            sessionId,
+            ...(encoding !== undefined ? { encoding } : {}),
+          });
+      return { ...metadata, loadTimeMs: performance.now() - started };
     });
+    const queueEntry = run.then(() => undefined, () => undefined);
+    this.reloadQueues.set(sessionId, queueEntry);
+    try {
+      return await run;
+    } finally {
+      if (this.reloadQueues.get(sessionId) === queueEntry) this.reloadQueues.delete(sessionId);
+    }
   }
 
   async queryRows(params: {
@@ -302,7 +340,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
   async exportData(params: {
     sessionId: string;
     targetPath: string;
-    format: 'csv' | 'parquet';
+    format: 'csv' | 'parquet' | 'xlsx';
     nullsFirstAsc?: boolean;
     columns?: string[];
     whereSql?: string;
@@ -320,6 +358,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
       return;
     }
     if (!this.pythonSessions.delete(sessionId) || !this.proc) {
+      this.reloadQueues.delete(sessionId);
       return;
     }
     try {

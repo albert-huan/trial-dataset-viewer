@@ -30,8 +30,26 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - name: Run unit tests
-        run: npx jest test/unit/ --no-coverage --testPathPattern="hotreload|virtualblocks|fixtureSmoke"
+        run: npx jest test/unit/ --no-coverage --testPathPatterns="hotreload|virtualblocks|fixtureSmoke"
       - run: npm run build:wasm -- .wasm-tools/ReadStat
       - run: npm run build
-      # Fixture-dependent suites run locally; clinical sample files are not in Git.
-      - run: npm run package:check
+      - run: npm run runtime:python -- all
+      - run: npm run package:check:all
+
+  runtime-smoke:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm run runtime:python
+      - run: npm run runtime:smoke
