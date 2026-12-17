@@ -170,6 +170,11 @@ def _validate_header(header: dict):
     unknown = set(header) - _ROOT_PROPERTIES
     if unknown:
         raise ValueError(f"Unknown Dataset-JSON v1.1 root properties: {', '.join(sorted(unknown))}.")
+    # Some Dataset-JSON producers omit the dataset label or serialize it as
+    # null. The dataset name is a safe display fallback; this is metadata-only
+    # and does not alter the data rows or schema.
+    if not isinstance(header.get("label"), str):
+        header["label"] = header.get("name", "")
     required_text = ("name", "label", "itemGroupOID")
     for key in required_text:
         if not isinstance(header.get(key), str) or (key != "label" and not header[key].strip()):

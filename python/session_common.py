@@ -85,7 +85,9 @@ def quote_ident(name: str) -> str:
 def connect_viewer(export_directory=None):
     conn = duckdb.connect(":memory:")
     try:
-        conn.execute("SET memory_limit = '50%'")
+        # DuckDB accepts byte units here, but not percentage values on all
+        # bundled/runtime versions. Keep its default memory limit so opening
+        # a dataset does not fail during connection initialization.
         if export_directory is not None:
             export_path = export_directory.as_posix().rstrip('/') + '/'
             conn.execute("SET allowed_directories = ?", [[export_path]])
