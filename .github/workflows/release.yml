@@ -68,3 +68,33 @@ jobs:
         with:
           files: release/github/*
           generate_release_notes: true
+
+  marketplace-publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          path: release/github
+          pattern: trial-dataset-viewer-*
+          merge-multiple: true
+      - name: Publish platform packages to VS Code Marketplace via OIDC
+        run: |
+          node node_modules/@vscode/vsce/vsce publish --oidc --skip-duplicate \
+            --packagePath \
+            release/github/trial-dataset-viewer-win32-x64.vsix \
+            release/github/trial-dataset-viewer-win32-arm64.vsix \
+            release/github/trial-dataset-viewer-linux-x64.vsix \
+            release/github/trial-dataset-viewer-linux-arm64.vsix \
+            release/github/trial-dataset-viewer-darwin-x64.vsix \
+            release/github/trial-dataset-viewer-darwin-arm64.vsix
