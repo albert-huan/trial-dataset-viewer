@@ -17,15 +17,15 @@ jobs:
       matrix:
         target: [universal, win32-x64, win32-arm64, linux-x64, linux-arm64, darwin-x64, darwin-arm64]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: mymindstorm/setup-emsdk@v14
+      - uses: emscripten-core/setup-emsdk@v15
         with:
           version: 4.0.10
           actions-cache-folder: emsdk-cache
@@ -48,7 +48,7 @@ jobs:
       # Fixture-dependent suites run locally; clinical sample files are not in Git.
       - run: npm run package:check -- ${{ matrix.target }}
       - run: npm run package:release -- ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: trial-dataset-viewer-${{ matrix.target }}
           path: release/github/
@@ -59,7 +59,7 @@ jobs:
     needs: package
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: release/github
           pattern: trial-dataset-viewer-*
@@ -77,13 +77,13 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: release/github
           pattern: trial-dataset-viewer-*
