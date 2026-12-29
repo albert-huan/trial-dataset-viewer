@@ -127,6 +127,13 @@ export interface ColumnProfileResult {
   }>;
 }
 
+export const viewerThemes = ['auto', 'light', 'dark', 'sepia'] as const;
+export type ViewerTheme = typeof viewerThemes[number];
+
+export function isViewerTheme(value: unknown): value is ViewerTheme {
+  return viewerThemes.some(theme => theme === value);
+}
+
 export interface ViewerInitialConfig {
   canvasProbe?: boolean;
   headerDisplayMode: HeaderDisplayMode;
@@ -168,6 +175,7 @@ export interface FilterRuleGroup {
 
 export type WebviewToExtMessage =
   | { type: 'READY' }
+  | { type: 'SET_THEME'; payload: { theme: ViewerTheme } }
   | { type: 'CANVAS_PROBE'; payload: Record<string, string | number> }
   | { type: 'FETCH_ROWS'; payload: DataQueryRequest }
   | {
@@ -195,6 +203,7 @@ export type WebviewToExtMessage =
   | { type: 'CANCEL_PENDING'; payload: { queryVersion: number } };
 
 export type ExtToWebviewMessage =
+  | { type: 'THEME_CHANGED'; payload: { theme: ViewerTheme } }
   | {
       type: 'INIT_METADATA';
       payload: {

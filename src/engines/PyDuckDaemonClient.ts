@@ -1,4 +1,4 @@
-import { spawn, ChildProcessWithoutNullStreams, execFile } from 'child_process';
+import { spawn, ChildProcessWithoutNullStreams } from 'child_process';
 import * as readline from 'readline';
 import * as path from 'path';
 import { performance } from 'node:perf_hooks';
@@ -41,24 +41,20 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     this.outputChannel = vscode.window.createOutputChannel('Trial Dataset Viewer');
   }
 
-  private async resolvePythonExecutable(): Promise<string> {
+  private async startPythonWorker(): Promise<void> {
     const cfgPath = vscode.workspace
       .getConfiguration('sasdatasetsViewer')
       .get<string>('pythonPath', '')
       .trim();
     if (cfgPath) {
-      return cfgPath;
+      return this.startWorker(cfgPath);
     }
 
     // 优先使用随扩展打包的独立 Python 运行时（离线、不依赖系统 Python）
     const bundledPath = getBundledPythonExecutable(this.extensionPath);
     if (bundledPath) {
       ensurePythonExecutable(bundledPath);
-      if (await this.checkPythonDeps(bundledPath, true)) {
-        this.outputChannel.appendLine(`[Python Probe] Using bundled runtime: ${bundledPath}`);
-        return bundledPath;
-      }
-      this.outputChannel.appendLine(`[Python Probe] Bundled runtime is not usable: ${bundledPath}`);
+      if (await this.tryStartWorker(bundledPath)) return;
     }
 
     // 尝试从 VS Code 官方 Python 扩展读取激活解释器（支持 Windows Conda/venv 与 Linux Remote-SSH）
@@ -72,9 +68,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
         const envPath =
           api?.environments?.getActiveEnvironmentPath?.()?.path ||
           api?.settings?.getExecutionDetails?.()?.execCommand?.[0];
-        if (envPath && await this.checkPythonDeps(envPath)) {
-          return envPath;
-        }
+        if (envPath && await this.tryStartWorker(envPath)) return;
       }
     } catch (err) {
       this.outputChannel.appendLine(`[Python Probe] ms-python lookup skipped: ${String(err)}`);
@@ -83,9 +77,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     // 探测系统 PATH 中的 python3 / python
     const candidates = process.platform === 'win32' ? ['python', 'python3', 'py'] : ['python3', 'python'];
     for (const cmd of candidates) {
-      if (await this.checkPythonDeps(cmd)) {
-        return cmd;
-      }
+      if (await this.tryStartWorker(cmd)) return;
     }
 
     throw new Error(
@@ -93,23 +85,70 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     );
   }
 
-  private checkPythonDeps(cmd: string, bundled = false): Promise<boolean> {
-    return new Promise((resolve) => {
-      execFile(
-        cmd,
-        ['-B', '-c', 'import pyreadstat, duckdb, pandas; print("OK")'],
-        {
-          timeout: bundled ? 15000 : 6000,
-          windowsHide: true,
-          ...(bundled
-            ? { env: createPythonWorkerEnv(process.env, { bundled: true, execPath: process.execPath }) }
-            : {}),
-        },
-        (err, stdout) => {
-          resolve(!err && stdout.includes('OK'));
-        }
-      );
+  // The worker imports the required modules before answering ping. Keep that
+  // process alive instead of importing the same dependencies in a probe first.
+  private async tryStartWorker(pyBin: string): Promise<boolean> {
+    try {
+      await this.startWorker(pyBin);
+      return true;
+    } catch (error) {
+      if (this.disposed) throw error;
+      this.outputChannel.appendLine(`[Python Probe] ${pyBin} failed: ${String(error)}`);
+      return false;
+    }
+  }
+
+  private async startWorker(pyBin: string): Promise<void> {
+    if (this.disposed) throw new Error('SAS 引擎已关闭');
+    const workerScript = path.join(this.extensionPath, 'python', 'sas_worker.py');
+    const usingBundled = isBundledPythonExecutable(this.extensionPath, pyBin);
+    this.outputChannel.appendLine(`[Engine] Starting worker with ${usingBundled ? 'bundled ' : ''}Python: ${pyBin}`);
+
+    const child = spawn(pyBin, ['-B', '-u', workerScript], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: createPythonWorkerEnv(process.env, { bundled: usingBundled, execPath: process.execPath }),
     });
+
+    this.proc = child;
+    this.rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+
+    this.rl.on('line', (line) => {
+      if (!line.trim()) {
+        return;
+      }
+      try {
+        const msg = JSON.parse(line);
+        const req = this.pending.get(msg.id);
+        if (!req) {
+          return;
+        }
+        this.pending.delete(msg.id);
+        clearTimeout(req.timer);
+        if (msg.error) {
+          req.reject(new Error(msg.error.message || 'Unknown Python worker error'));
+        } else {
+          req.resolve(msg.result);
+        }
+      } catch (err) {
+        this.outputChannel.appendLine(`[Engine Parse Error] ${String(err)} | Raw: ${line}`);
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      this.outputChannel.appendLine(`[Worker stderr] ${chunk.toString('utf8').trimEnd()}`);
+    });
+
+    child.on('error', error => this.failWorker(child, new Error(`Python 守护进程启动或运行失败 (${pyBin})：${error.message}`)));
+    child.stdin.on('error', error => this.failWorker(child, error));
+    child.on('exit', (code, signal) => this.failWorker(child, new Error(`SAS 解析守护进程意外退出 (code=${code}, signal=${signal})`)));
+
+    try {
+      await this.sendRpc('ping', {});
+    } catch (error) {
+      this.failWorker(child, error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
   }
 
   private async ensureStarted(): Promise<void> {
@@ -119,59 +158,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     }
     if (this.proc && !this.proc.killed) return;
 
-    this.startPromise = (async () => {
-      const pyBin = await this.resolvePythonExecutable();
-      if (this.disposed) throw new Error('SAS 引擎已关闭');
-      const workerScript = path.join(this.extensionPath, 'python', 'sas_worker.py');
-      const usingBundled = isBundledPythonExecutable(this.extensionPath, pyBin);
-      this.outputChannel.appendLine(`[Engine] Starting worker with ${usingBundled ? 'bundled ' : ''}Python: ${pyBin}`);
-
-      const child = spawn(pyBin, ['-B', '-u', workerScript], {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        env: createPythonWorkerEnv(process.env, { bundled: usingBundled, execPath: process.execPath }),
-      });
-
-      this.proc = child;
-      this.rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-
-      this.rl.on('line', (line) => {
-        if (!line.trim()) {
-          return;
-        }
-        try {
-          const msg = JSON.parse(line);
-          const req = this.pending.get(msg.id);
-          if (!req) {
-            return;
-          }
-          this.pending.delete(msg.id);
-          clearTimeout(req.timer);
-          if (msg.error) {
-            req.reject(new Error(msg.error.message || 'Unknown Python worker error'));
-          } else {
-            req.resolve(msg.result);
-          }
-        } catch (err) {
-          this.outputChannel.appendLine(`[Engine Parse Error] ${String(err)} | Raw: ${line}`);
-        }
-      });
-
-      child.stderr.on('data', (chunk) => {
-        this.outputChannel.appendLine(`[Worker stderr] ${chunk.toString('utf8').trimEnd()}`);
-      });
-
-      child.on('error', error => this.failWorker(child, new Error(`Python 守护进程启动或运行失败 (${pyBin})：${error.message}`)));
-      child.stdin.on('error', error => this.failWorker(child, error));
-      child.on('exit', (code, signal) => this.failWorker(child, new Error(`SAS 解析守护进程意外退出 (code=${code}, signal=${signal})`)));
-
-      try {
-        await this.sendRpc('ping', {});
-      } catch (error) {
-        this.failWorker(child, error instanceof Error ? error : new Error(String(error)));
-        throw error;
-      }
-    })();
+    this.startPromise = this.startPythonWorker();
 
     try {
       await this.startPromise;
@@ -247,7 +234,7 @@ export class PyDuckDaemonClient implements vscode.Disposable {
     if (rds) {
       this.outputChannel.appendLine('[RDS] Using the configured Rscript worker and DuckDB adapter; SAS engine selection does not apply.');
     }
-    if (!this.proc) await this.ensureStarted();
+    await this.ensureStarted();
     if (this.disposed) throw new Error('SAS 引擎已关闭');
     this.pythonSessions.add(sessionId);
     try {

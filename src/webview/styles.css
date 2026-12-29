@@ -2,6 +2,91 @@
   box-sizing: border-box;
 }
 
+/* Keep host colors untouched in auto mode. Canvas and DOM share these tokens. */
+body[data-viewer-theme="light"] {
+  color-scheme: light;
+  --vscode-editor-background: #ffffff;
+  --vscode-editor-foreground: #172638;
+  --vscode-sideBar-background: #f4f7fb;
+  --vscode-editorGroupHeader-tabsBackground: #e7eef7;
+  --vscode-panel-border: #ccd7e4;
+  --vscode-input-border: #98a9bd;
+  --vscode-button-background: #145bb2;
+  --vscode-button-hoverBackground: #104989;
+  --vscode-button-secondaryHoverBackground: #d5e2f3;
+  --vscode-editor-selectionBackground: #c2dffd;
+  --vscode-textLink-foreground: #114f9f;
+  --vscode-editorWarning-foreground: #814100;
+  --sas-number: #075c41;
+}
+
+body[data-viewer-theme="dark"] {
+  color-scheme: dark;
+  --vscode-editor-background: #161c26;
+  --vscode-editor-foreground: #e5edf8;
+  --vscode-sideBar-background: #1c2533;
+  --vscode-editorGroupHeader-tabsBackground: #293548;
+  --vscode-panel-border: #3c4b60;
+  --vscode-input-border: #677993;
+  --vscode-button-background: #235eb5;
+  --vscode-button-hoverBackground: #2669c4;
+  --vscode-button-secondaryHoverBackground: #364960;
+  --vscode-editor-selectionBackground: #294870;
+  --vscode-textLink-foreground: #92caff;
+  --vscode-editorWarning-foreground: #ffd58d;
+  --sas-number: #83e4bf;
+  --vscode-inputValidation-errorBackground: #46242f;
+  --vscode-errorForeground: #ffabb3;
+}
+
+body[data-viewer-theme="sepia"] {
+  color-scheme: light;
+  --vscode-editor-background: #fff9eb;
+  --vscode-editor-foreground: #392e24;
+  --vscode-sideBar-background: #f7efde;
+  --vscode-editorGroupHeader-tabsBackground: #ede1c8;
+  --vscode-panel-border: #d6c7aa;
+  --vscode-input-border: #a99878;
+  --vscode-button-background: #795127;
+  --vscode-button-hoverBackground: #603e1c;
+  --vscode-button-secondaryHoverBackground: #e3d3b6;
+  --vscode-editor-selectionBackground: #f4d599;
+  --vscode-textLink-foreground: #71400d;
+  --vscode-editorWarning-foreground: #86340f;
+  --sas-number: #195847;
+}
+
+body:is([data-viewer-theme="light"], [data-viewer-theme="sepia"]) {
+  --vscode-inputValidation-errorBackground: #ffe7e7;
+  --vscode-errorForeground: #a11b2e;
+}
+
+body[data-viewer-theme]:not([data-viewer-theme="auto"]) {
+  --vscode-button-foreground: #ffffff;
+  --vscode-button-border: var(--vscode-panel-border);
+  --vscode-button-secondaryBackground: var(--vscode-editorGroupHeader-tabsBackground);
+  --vscode-button-secondaryForeground: var(--vscode-editor-foreground);
+  --vscode-focusBorder: var(--vscode-textLink-foreground);
+  --vscode-input-background: var(--vscode-editor-background);
+  --vscode-input-foreground: var(--vscode-editor-foreground);
+  --vscode-inputValidation-errorBorder: var(--vscode-errorForeground);
+  --vscode-dropdown-border: var(--vscode-input-border);
+  --vscode-dropdown-background: var(--vscode-input-background);
+  --vscode-dropdown-foreground: var(--vscode-input-foreground);
+  --vscode-editorWidget-background: var(--vscode-editor-background);
+  --vscode-widget-border: var(--vscode-input-border);
+  --vscode-list-hoverBackground: var(--vscode-button-secondaryHoverBackground);
+  --vscode-statusBarItem-prominentBackground: var(--vscode-sideBar-background);
+  --vscode-notifications-background: var(--vscode-editor-foreground);
+  --vscode-notifications-foreground: var(--vscode-editor-background);
+  accent-color: var(--vscode-button-background);
+}
+
+.sas-select:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
 html,
 body,
 #root {
@@ -319,15 +404,15 @@ body,
 }
 
 .sas-type-pill.string {
-  color: #38bdf8;
+  color: var(--vscode-textLink-foreground, #38bdf8);
 }
 .sas-type-pill.number {
-  color: #4ade80;
+  color: var(--sas-number, var(--vscode-charts-green, #4ade80));
 }
 .sas-type-pill.date,
 .sas-type-pill.datetime,
 .sas-type-pill.time {
-  color: #fbbf24;
+  color: var(--vscode-editorWarning-foreground, #fbbf24);
 }
 
 .sas-pin-btn {
@@ -526,7 +611,7 @@ body,
   padding: 0 5px;
   border-radius: 3px;
   background: rgba(245, 158, 11, 0.22);
-  color: #fbbf24;
+  color: var(--vscode-editorWarning-foreground, #fbbf24);
   border: 1px solid rgba(245, 158, 11, 0.45);
   font-weight: 700;
   font-size: 11px;

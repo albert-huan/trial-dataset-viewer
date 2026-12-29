@@ -102,7 +102,7 @@ export const SideInspectorDrawer: React.FC<SideInspectorDrawerProps> = ({
                         : '0.00'}
                       %)
                       {columnProfile.missingGroups && (
-                        <span style={{ display: 'block', color: '#fbbf24', fontSize: 10.5 }}>
+                        <span style={{ display: 'block', color: 'var(--vscode-editorWarning-foreground, #fbbf24)', fontSize: 10.5 }}>
                           缺失分组:{' '}
                           {Object.entries(columnProfile.missingGroups)
                             .filter(([, count]) => count > 0)

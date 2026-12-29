@@ -9,11 +9,17 @@ import { retryHotReload } from './hotReloadHelper';
 import {
   ExtToWebviewMessage,
   HeaderDisplayMode,
+  isViewerTheme,
   SasDatasetMetadata,
   SidebarVisibilityMode,
   ViewerInitialConfig,
   WebviewToExtMessage,
 } from '../protocol/messages';
+
+function currentTheme() {
+  const value = vscode.workspace.getConfiguration('sasdatasetsViewer').get('theme');
+  return isViewerTheme(value) ? value : 'auto';
+}
 
 class SasDocument implements vscode.CustomDocument {
   constructor(
@@ -121,6 +127,10 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
     const postToWebview = (msg: ExtToWebviewMessage) => {
       void webviewPanel.webview.postMessage(msg);
     };
+    const syncTheme = () => postToWebview({ type: 'THEME_CHANGED', payload: { theme: currentTheme() } });
+    const themeListener = vscode.workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('sasdatasetsViewer.theme')) syncTheme();
+    });
 
     const getViewerConfig = (): ViewerInitialConfig => {
       const cfg = vscode.workspace.getConfiguration('sasdatasetsViewer');
@@ -172,6 +182,7 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
     watcher.onDidCreate(triggerHotReload);
 
     webviewPanel.onDidDispose(() => {
+      themeListener.dispose();
       watcher.dispose();
       if (reloadTimer) {
         clearTimeout(reloadTimer);
@@ -222,9 +233,40 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
             }
             break;
           }
+          case 'SET_THEME': {
+            if (!isViewerTheme(msg.payload.theme)) throw new Error('不支持的查看器主题');
+            const cfg = vscode.workspace.getConfiguration('sasdatasetsViewer');
+            const target = cfg.inspect('theme')?.workspaceValue !== undefined
+              ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+            try {
+              await cfg.update('theme', msg.payload.theme, target);
+            } catch (error) {
+              syncTheme();
+              throw error;
+            }
+            break;
+          }
           case 'READY': {
-            const cached = this.daemon.hasOpenSession(document.sessionId) ? sessionEntry.metadata : null;
-            const meta = cached ?? (cancelled ? null : await (opening ??= open().finally(() => { opening = undefined; })));
+            syncTheme();
+            let meta: SasDatasetMetadata | null;
+            if (cancelled) {
+              meta = null;
+            } else if (opening) {
+              const pending = opening;
+              try {
+                meta = await pending;
+              } finally {
+                if (opening === pending) opening = undefined;
+              }
+            } else if (this.daemon.hasOpenSession(document.sessionId) && sessionEntry.metadata) {
+              meta = sessionEntry.metadata;
+            } else {
+              try {
+                meta = await (opening = open());
+              } finally {
+                opening = undefined;
+              }
+            }
             if (disposed) break;
             if (!meta) {
               postToWebview({ type: 'INIT_ERROR', payload: { message: '已取消打开大型 RDS 文件。', cancelled: true } });
@@ -443,6 +485,12 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
       }
     });
     webviewPanel.webview.html = this.buildWebviewHtml(webviewPanel.webview);
+    // Overlap file opening with Webview startup. READY consumes the same promise,
+    // including early failures, and can retry. Keep the RDS approval flow on READY.
+    if (!/\.rds$/i.test(document.uri.fsPath)) {
+      opening = Promise.resolve().then(open);
+      void opening.catch(() => {});
+    }
   }
 
   private buildWebviewHtml(webview: vscode.Webview): string {
@@ -463,7 +511,7 @@ export class SasEditorProvider implements vscode.CustomReadonlyEditorProvider<Sa
   <link rel="stylesheet" href="${styleUri}" />
   <title>Trial Dataset Viewer</title>
 </head>
-<body>
+<body data-viewer-theme="${currentTheme()}">
   <div id="root"></div>
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>

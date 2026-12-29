@@ -43,7 +43,7 @@ export function CanvasBody(p: Props) {
     const refreshTheme = () => { theme.current = readTheme(canvas); schedule(); };
     scheduleRef.current = schedule;
     const observer = new MutationObserver(refreshTheme);
-    observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-vscode-theme-id'] });
+    observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'data-vscode-theme-id', 'data-viewer-theme'] });
     window.addEventListener('resize', schedule);
     refreshTheme();
     return () => {

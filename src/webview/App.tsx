@@ -12,6 +12,8 @@ import {
   SasVariableMetadata,
   SortSpec,
   ValueDisplayMode,
+  ViewerTheme,
+  isViewerTheme,
 } from '../protocol/messages';
 import { vscode } from './vscodeApi';
 import { ColumnsSidebar } from './components/ColumnsSidebar';
@@ -32,6 +34,13 @@ const ROWNUM_COL_WIDTH = 62;
 
 export const App: React.FC = () => {
   const saved = useMemo(() => vscode.getState() || {}, []);
+  const [theme, setTheme] = useState<ViewerTheme>(() => {
+    const initial = document.body.dataset.viewerTheme;
+    return isViewerTheme(initial) ? initial : 'auto';
+  });
+  useLayoutEffect(() => {
+    document.body.dataset.viewerTheme = theme;
+  }, [theme]);
 
   const [metadata, setMetadata] = useState<SasDatasetMetadata | null>(null);
   const [initError, setInitError] = useState<{ message: string; cancelled?: boolean } | null>(null);
@@ -177,6 +186,9 @@ export const App: React.FC = () => {
   latestMessageHandler.current = (event) => {
       const msg = event.data;
       switch (msg.type) {
+        case 'THEME_CHANGED':
+          setTheme(msg.payload.theme);
+          break;
         case 'INIT_METADATA': {
           const { metadata: meta, config } = msg.payload;
           setInitError(null);
@@ -712,7 +724,7 @@ export const App: React.FC = () => {
           setInitError(null);
           vscode.postMessage({ type: 'READY' });
         }}>重试</button>}
-        {toast && <div style={{ color: '#f87171', maxWidth: 520, textAlign: 'center' }}>{toast}</div>}
+        {toast && <div style={{ color: 'var(--vscode-errorForeground)', maxWidth: 520, textAlign: 'center' }}>{toast}</div>}
       </div>
     );
   }
@@ -896,6 +908,24 @@ export const App: React.FC = () => {
               <option value="formatted">值显示: 格式化值 (Formatted)</option>
               <option value="raw">值显示: 原始底层值 (Raw Numeric)</option>
               <option value="code-and-label">值显示: 编码 | Catalog标签</option>
+            </select>
+
+            <select
+              className="sas-select"
+              aria-label="查看器主题"
+              title="切换所有数据集查看器的主题"
+              value={theme}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (!isViewerTheme(next)) return;
+                setTheme(next);
+                vscode.postMessage({ type: 'SET_THEME', payload: { theme: next } });
+              }}
+            >
+              <option value="auto">主题 · 跟随 VS Code</option>
+              <option value="light">主题 · 明亮</option>
+              <option value="dark">主题 · 暗黑</option>
+              <option value="sepia">主题 · 暖纸</option>
             </select>
 
             <button

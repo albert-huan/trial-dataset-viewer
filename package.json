@@ -5,7 +5,7 @@
     "name": "Albert.Huan"
   },
   "description": "Read-only clinical dataset viewer for SAS, XPORT, CDISC Dataset-JSON v1.1, and RDS data frames.",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "publisher": "albert-huan",
   "icon": "icon.png",
   "license": "Apache-2.0",
@@ -127,6 +127,13 @@
     "configuration": {
       "title": "Trial Dataset Viewer",
       "properties": {
+        "sasdatasetsViewer.theme": {
+          "type": "string",
+          "enum": ["auto", "light", "dark", "sepia"],
+          "enumItemLabels": ["跟随 VS Code", "明亮", "暗黑", "暖纸"],
+          "default": "auto",
+          "description": "查看器主题。可在数据集工具栏中切换，不影响 VS Code 的其他编辑器。"
+        },
         "sasdatasetsViewer.engine": {
           "type": "string",
           "enum": [

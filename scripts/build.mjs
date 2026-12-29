@@ -24,6 +24,7 @@ const webviewConfig = {
   format: 'iife',
   platform: 'browser',
   target: 'es2022',
+  minify: !isWatch,
   sourcemap: true,
   logLevel: 'info',
 };

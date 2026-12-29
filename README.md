@@ -20,6 +20,12 @@
 
 本地窗口使用本机 Python。Remote-SSH 场景中，扩展和 Python 依赖应安装在远程工作区所在主机；Remote-SSH 界面实测尚未完成。
 
+### 查看器主题与首次加载
+
+在工具栏第二行的「主题」下拉框中选择跟随 VS Code（默认）、明亮、暗黑或暖纸。也可以在 VS Code 设置中搜索 `sasdatasetsViewer.theme`，对应值为 `auto`、`light`、`dark`、`sepia`。选择会自动保存并同步到打开的数据集，无需重新加载文件。已有工作区主题设置时更新该设置，否则保存到用户设置。
+
+首次打开 SAS、XPORT 或 Dataset-JSON 时，查看器加载界面的同时开始读取数据。Python 引擎直接由工作进程检查依赖，后续数据集复用该进程。首次导入依赖和读取大文件仍需要时间。底部状态栏的加载耗时统计到元数据就绪为止。
+
 ### 各平台离线使用（内嵌 Python 运行时）
 
 打包出的逐平台安装包与 `universal` 安装包均内嵌可重定位的 CPython 3.12.16 运行时与固定版本的 `pyreadstat`、`duckdb`、`pandas` 等依赖（解压后 Windows x64/ARM64 约 137–146 MB、Linux x64/ARM64 约 175–199 MB、macOS x64/ARM64 约 148–203 MB），安装后无需系统 Python、pip 或联网即可使用全部功能。
